@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  Download,
   Flag,
   Pencil,
   Plus,
+  Settings,
   Timer,
   Trash2,
   Trophy,
@@ -15,6 +17,7 @@ import { type Catalog, type Course, type Entry, chronological, rank, validDay } 
 import { edit, remove, renameCourse } from './storage';
 import { reopen, type Loaded } from './useArchive';
 import { Trend, Delta, seconds } from './Trend';
+import type { ParseOptions, VboCoordFormat } from '../telemetry/types';
 
 type Props = {
   data: Catalog;
@@ -23,6 +26,10 @@ type Props = {
   refresh: () => Promise<void>;
   load: (s: Loaded) => void;
   onUpload?: () => void;
+  parseOptions?: ParseOptions;
+  onChangeParseOptions?: (next: ParseOptions) => void;
+  detectedCoordFormat?: string;
+  onDownloadSampleVbo?: () => void;
 };
 type Action = (fn: () => Promise<string>) => void;
 
@@ -34,7 +41,18 @@ const displayTrackName = (course: Course, index: number) => {
   return n;
 };
 
-export function History({ data, current, refresh, load, unavailable, onUpload }: Props) {
+export function History({
+  data,
+  current,
+  refresh,
+  load,
+  unavailable,
+  onUpload,
+  parseOptions,
+  onChangeParseOptions,
+  detectedCoordFormat,
+  onDownloadSampleVbo,
+}: Props) {
   const [courseId, setCourse] = useState(current?.trackId);
   const [showAllCourses, setShowAllCourses] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -227,6 +245,58 @@ export function History({ data, current, refresh, load, unavailable, onUpload }:
             />
           </fieldset>
         </>
+      )}
+
+      {/* Profile Settings Bar */}
+      {parseOptions && onChangeParseOptions && (
+        <details className="race-panel">
+          <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm font-semibold text-slate-200">
+            <span className="inline-flex items-center gap-2">
+              <Settings size={15} className="text-amber-400" />
+              设置
+            </span>
+            <span className="text-xs font-normal text-slate-400">VBO 坐标编码与导入选项</span>
+          </summary>
+          <div className="mt-4 flex flex-wrap items-end gap-4">
+            <label className="min-w-[200px] flex-1">
+              VBO 坐标编码
+              <select
+                value={parseOptions.coordFormat}
+                onChange={(e) =>
+                  onChangeParseOptions({
+                    ...parseOptions,
+                    coordFormat: e.target.value as VboCoordFormat,
+                  })
+                }
+              >
+                <option value="auto">自动识别{detectedCoordFormat ? ` (${detectedCoordFormat})` : ''}</option>
+                <option value="racelogic_minutes">Racelogic 总分制 (÷60)</option>
+                <option value="ddmm">度分格式 (DDMM.MMMM)</option>
+                <option value="decimal_deg">纯十进制度</option>
+              </select>
+            </label>
+            <label className="flex cursor-pointer flex-row items-center gap-2 py-2 text-xs text-slate-200">
+              <input
+                type="checkbox"
+                checked={parseOptions.invertLongitude}
+                onChange={(e) =>
+                  onChangeParseOptions({
+                    ...parseOptions,
+                    invertLongitude: e.target.checked,
+                  })
+                }
+                className="accent-amber-500"
+              />
+              <span>东经取反（VBO 标准）</span>
+            </label>
+            {onDownloadSampleVbo && (
+              <button type="button" onClick={onDownloadSampleVbo}>
+                <Download size={14} />
+                导出示例 .vbo
+              </button>
+            )}
+          </div>
+        </details>
       )}
     </div>
   );

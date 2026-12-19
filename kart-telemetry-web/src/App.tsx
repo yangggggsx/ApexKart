@@ -6,10 +6,8 @@ import { chronological } from './history/model';
 import { useMemo, useState, useRef } from 'react';
 import {
   ArrowLeft,
-  Download,
   Film,
   FolderOpen,
-  SlidersHorizontal,
   Upload,
   User,
   X,
@@ -26,7 +24,7 @@ import { useRecordings } from './components/VideoCalibration';
 import { GateRecovery, LogQualityPanel } from './components/LogQuality';
 import { NoValidLapError, runFullAnalysis } from './telemetry/analyzeSession';
 import { generateSampleDragyVbo } from './telemetry/sampleSession';
-import { ParseOptions, VboCoordFormat } from './telemetry/types';
+import { ParseOptions } from './telemetry/types';
 
 type ActiveTab = 'history' | 'telemetry' | 'review' | 'coach' | 'video';
 
@@ -37,7 +35,6 @@ const tabs = [
   { id: 'video', short: '视频', label: '视频复盘' },
 ] as const;
 export default function App() {
-  const config = useRef<HTMLDialogElement>(null);
   const quickVboPicker = useRef<HTMLInputElement>(null);
 
   const sampleVbo = useMemo(() => generateSampleDragyVbo(), []);
@@ -327,77 +324,10 @@ export default function App() {
               {activeTab === 'history' ? <ArrowLeft size={16} /> : <User size={16} />}
               <span>{activeTab === 'history' ? '返回工作台' : '个人中心'}</span>
             </button>
-            <button
-              className="top-action"
-              title="导入设置"
-              aria-label="导入设置"
-              onClick={() => config.current?.showModal()}
-            >
-              <SlidersHorizontal size={17} />
-            </button>
-            <dialog
-              className="log-options"
-              ref={config}
-              aria-label="导入设置"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) config.current?.close();
-              }}
-            >
-              <div>
-                <div className="flex items-center justify-between">
-                  <h2>导入设置</h2>
-                  <button aria-label="关闭" onClick={() => config.current?.close()}>
-                    <X size={18} />
-                  </button>
-                </div>
-                <p>VBO 坐标编码</p>
-                <select
-                  value={parseOptions.coordFormat}
-                  onChange={(e) => {
-                    resetPractice();
-                    setParseOptions((prev) => ({
-                      ...prev,
-                      coordFormat: e.target.value as VboCoordFormat,
-                    }));
-                  }}
-                  title="VBO 坐标编码格式"
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
-                >
-                  <option value="auto">VBO 坐标：自动识别</option>
-                  <option value="racelogic_minutes">Racelogic 总分制 (÷60)</option>
-                  <option value="ddmm">度分格式 (DDMM.MMMM)</option>
-                  <option value="decimal_deg">纯十进制度</option>
-                </select>
-                <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={parseOptions.invertLongitude}
-                    onChange={(e) => {
-                      resetPractice();
-                      setParseOptions((prev) => ({
-                        ...prev,
-                        invertLongitude: e.target.checked,
-                      }));
-                    }}
-                    className="accent-amber-500"
-                  />
-                  东经取反(VBO标准)
-                </label>
-
-                {analytics && <p>当前坐标识别 · {analytics.detectedCoordFormat}</p>}
-                <button className="sample-save" onClick={handleDownloadSampleVbo}>
-                  <Download size={16} />
-                  导出示例 .vbo
-                </button>
-                <button className="solid" onClick={() => config.current?.close()}>
-                  完成
-                </button>
-              </div>
-            </dialog>
             <input
               ref={quickVboPicker}
               type="file"
-              aria-label="快速更换 VBO 日志"
+              aria-label="快速选择 VBO 日志"
               hidden
               accept=".vbo,.csv,.gpx,.txt"
               onChange={(e) => {
@@ -409,11 +339,11 @@ export default function App() {
             <button
               type="button"
               className="solid upload-action"
-              title="更换 VBO 日志或同时上传车载视频"
+              title="上传 VBO 日志或车载视频"
               onClick={() => setUploadOpen(true)}
             >
               <Upload size={15} />
-              更换 VBO
+              上传 VBO
             </button>
           </div>
         </div>
@@ -502,6 +432,13 @@ export default function App() {
             refresh={library.refresh}
             load={loadSession}
             onUpload={() => setUploadOpen(true)}
+            parseOptions={parseOptions}
+            onChangeParseOptions={(next) => {
+              resetPractice();
+              setParseOptions(next);
+            }}
+            detectedCoordFormat={analytics?.detectedCoordFormat}
+            onDownloadSampleVbo={handleDownloadSampleVbo}
           />
         ) : null}
         {activeTab !== 'history' && (library.busy || library.canUpdate) && (

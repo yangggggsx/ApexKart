@@ -75,7 +75,7 @@ export function TelemetryDesk({
     <div className={'desk' + (expanded ? ' is-wide' : '')}>
       <section className="instrument circuit">
         <div className="instrument-head">
-          <h2>赛道走线</h2>
+          <h2>赛道图</h2>
           <button
             className="icon-btn"
             aria-pressed={gateMode}

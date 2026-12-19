@@ -47,8 +47,8 @@ it('mounts directly on workbench, switches reference, opens AI coach and profile
     expect(el.textContent).toContain('车手档案');
     await clickText('返回工作台');
 
-    // Open VBO replacement modal and submit an incomplete log
-    await clickText('更换 VBO');
+    // Open VBO upload modal and submit an incomplete log
+    await clickText('上传 VBO');
     const logInput = el.querySelector<HTMLInputElement>('dialog.upload-modal input[accept*=".vbo"]')!;
     const file = csv(201, (i) => [i / 10, i, 0, 36]);
     Object.defineProperty(logInput, 'files', {

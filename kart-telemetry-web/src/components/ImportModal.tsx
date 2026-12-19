@@ -87,7 +87,7 @@ export function ImportModal({ open, onClose, onSubmit }: Props) {
     <dialog
       ref={dialog}
       className="upload-modal"
-      aria-label="更换 VBO 或上传录像"
+      aria-label="上传 VBO 或录像"
       onCancel={(e) => {
         e.preventDefault();
         if (!busy) onClose();
@@ -98,7 +98,7 @@ export function ImportModal({ open, onClose, onSubmit }: Props) {
     >
       <div className="upload-modal-body">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-base font-bold text-white">更换 VBO / 上传录像</h2>
+          <h2 className="text-base font-bold text-white">上传 VBO / 录像</h2>
           <button
             type="button"
             className="icon-btn"
