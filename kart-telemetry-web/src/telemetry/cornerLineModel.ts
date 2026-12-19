@@ -7,6 +7,11 @@ import type {
   SessionAnalytics,
 } from './types';
 import type { CustomCornerWalls } from './satelliteTiles';
+import {
+  availableAccelG,
+  availableBrakeG,
+  lateralGripAtSpeed,
+} from './vehicleDynamics';
 
 export interface SpineSample {
   s: number;
@@ -43,6 +48,10 @@ export interface LineSample {
   brake: number;
   longG: number;
   latG: number;
+  /** Fraction of steady-state lateral grip used at this point (0..100%) */
+  latGripUsagePct?: number;
+  /** Maximum available trail-braking allocation at this lateral load (0..100% of pure brake limit) */
+  availBrakePct?: number;
   state: DriverState;
   /** Elapsed time from start of corner slice (s) */
   t: number;
@@ -502,59 +511,70 @@ function solveGeometricAiLine(
     off,
   }));
 
-  // 4. Compute realistic speed profile using actual measured session grip, brake, and engine accel envelope
-  const maxLatMs2 = Math.max(8.0, session.sessionGripLimitG * 9.81);
-  const maxBrakeMs2 = Math.max(5.0, session.sessionBrakeLimitG * 9.81);
+  // 4. Unified Vehicle Dynamics QSS speed & trail-braking allocation solver (identical model to Workbench)
+  const model = session.vehicleModel;
+  const G_ACCEL = 9.80665;
   const topSpeedMs = Math.max(
+    model.topSpeedKmh / 3.6,
     bestRealLap.points[0].speedKmh / 3.6,
-    ...session.laps.map((l) => l.maxSpeedKmh / 3.6),
     18,
   );
-  const lookupAccelMs2 = (speedKmh: number): number => {
-    const env = session.maxObservedAccelEnvelope;
-    if (env && env.length > 0) {
-      let best = env[0];
-      let bestD = Infinity;
-      for (const bin of env) {
-        const dSpd = Math.abs(bin.speedKmh - speedKmh);
-        if (dSpd < bestD) {
-          bestD = dSpd;
-          best = bin;
-        }
-      }
-      return clamp(best.maxLongG * 9.81, 0.5, 4.2);
-    }
-    const r = clamp(speedKmh / (topSpeedMs * 3.6), 0, 1);
-    return Math.max(0.6, 2.6 * (1 - 0.72 * r * r));
-  };
 
   const avgDs = totalS / Math.max(1, n - 1);
   const curSpan = clamp(Math.round(4.5 / Math.max(0.25, avgDs)), 2, Math.floor((n - 1) / 3));
+  const localRadii = new Array<number>(n);
   const vLimit = new Array<number>(n).fill(topSpeedMs);
   for (let i = 0; i < n; i++) {
     const a = coords[Math.max(0, i - curSpan)];
     const b = coords[i];
     const cPt = coords[Math.min(n - 1, i + curSpan)];
     const r = circumradius(a, b, cPt);
-    vLimit[i] = Math.min(topSpeedMs, Math.sqrt(maxLatMs2 * r));
+    localRadii[i] = r;
+    let vEst = Math.min(topSpeedMs, Math.sqrt(model.steadyLatGripG * G_ACCEL * r));
+    for (let it = 0; it < 2; it++) {
+      const gLat = lateralGripAtSpeed(model, vEst * 3.6);
+      vEst = Math.min(topSpeedMs, Math.max(4.5, Math.sqrt(gLat * G_ACCEL * r)));
+    }
+    vLimit[i] = vEst;
   }
 
-  // Forward acceleration pass starting from the actual entry speed of the fastest real lap
+  // Forward traction pass (Friction Ellipse + Monotonic Engine Power-Drag + Jerk Limit)
   const vFwd = vLimit.slice();
-  vFwd[0] = Math.min(vLimit[0], Math.max(5, bestRealLap.points[0].speedKmh / 3.6));
+  vFwd[0] = Math.min(vLimit[0], Math.max(4.5, bestRealLap.points[0].speedKmh / 3.6));
+  let prevAccelG = 0;
   for (let i = 1; i < n; i++) {
     const ds = Math.max(0.2, Math.hypot(coords[i].x - coords[i - 1].x, coords[i].y - coords[i - 1].y));
-    const accelMs2 = lookupAccelMs2(vFwd[i - 1] * 3.6);
-    const vNext = Math.sqrt(vFwd[i - 1] * vFwd[i - 1] + 2 * accelMs2 * ds);
-    vFwd[i] = Math.min(vLimit[i], vNext);
+    const curV = vFwd[i - 1];
+    const dt = ds / Math.max(2, curV);
+    const latUsedG = (curV * curV) / Math.max(3, localRadii[i - 1]) / G_ACCEL;
+    const { accelG } = availableAccelG(model, curV * 3.6, latUsedG);
+    const limAccelG = Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt);
+    const vNext = Math.sqrt(curV * curV + 2 * limAccelG * G_ACCEL * ds);
+    if (vFwd[i] > vNext) {
+      vFwd[i] = vNext;
+      prevAccelG = limAccelG;
+    } else {
+      prevAccelG = Math.max(0, (vFwd[i] * vFwd[i] - curV * curV) / (2 * ds * G_ACCEL));
+    }
   }
 
-  // Backward braking pass
+  // Backward trail-braking pass (strict Friction Ellipse + Brake Jerk Limit)
   const vFinal = vFwd.slice();
+  let prevBrakeG = 0;
   for (let i = n - 2; i >= 0; i--) {
     const ds = Math.max(0.2, Math.hypot(coords[i + 1].x - coords[i].x, coords[i + 1].y - coords[i].y));
-    const vPrev = Math.sqrt(vFinal[i + 1] * vFinal[i + 1] + 2 * maxBrakeMs2 * ds);
-    vFinal[i] = Math.min(vFinal[i], vPrev);
+    const nextV = vFinal[i + 1];
+    const dt = ds / Math.max(2, nextV);
+    const latUsedG = (nextV * nextV) / Math.max(3, localRadii[i]) / G_ACCEL;
+    const { brakeG } = availableBrakeG(model, nextV * 3.6, latUsedG);
+    const limBrakeG = Math.min(brakeG, prevBrakeG + model.brakeJerkLimitGps * dt);
+    const vPrev = Math.sqrt(nextV * nextV + 2 * limBrakeG * G_ACCEL * ds);
+    if (vFinal[i] > vPrev) {
+      vFinal[i] = vPrev;
+      prevBrakeG = limBrakeG;
+    } else {
+      prevBrakeG = Math.max(0, (vFinal[i] * vFinal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
+    }
   }
 
   const points: LineSample[] = [];
@@ -569,17 +589,17 @@ function solveGeometricAiLine(
     const vNext = vFinal[Math.min(n - 1, i + 1)];
     const dsSpan = Math.max(0.5, spine[Math.min(n - 1, i + 1)].s - spine[Math.max(0, i - 1)].s);
     const longMs2 = (vNext * vNext - vPrev * vPrev) / (2 * dsSpan);
-    const longG = clamp(longMs2 / 9.81, -1.6, 0.8);
-    const braking = longG < -0.1;
-    const throttle = braking ? 0 : clamp(longG > 0.04 ? 100 : 65, 0, 100);
-    const brake = braking ? clamp((-longG / Math.max(0.4, session.sessionBrakeLimitG)) * 100, 10, 100) : 0;
+    const longG = clamp(longMs2 / G_ACCEL, -1.6, 0.8);
+    const rLocal = localRadii[i];
+    const absLatG = (vFinal[i] * vFinal[i]) / Math.max(3, rLocal) / G_ACCEL;
+    const { brakeG: availB, latUsageRatio } = availableBrakeG(model, vFinal[i] * 3.6, absLatG);
+    const braking = longG < -0.08;
+    const throttle = braking ? 0 : clamp(longG > 0.03 ? 100 : 65, 0, 100);
+    const brake = braking
+      ? clamp((-longG / Math.max(0.35, model.pureBrakeLimitG)) * 100, 8, 100)
+      : 0;
     const state: DriverState = braking ? 'braking' : longG > 0.03 ? 'throttle' : 'coasting';
 
-    const rLocal = circumradius(
-      coords[Math.max(0, i - curSpan)],
-      coords[i],
-      coords[Math.min(n - 1, i + curSpan)],
-    );
     points.push({
       s: spine[i].s,
       x: coords[i].x,
@@ -590,7 +610,9 @@ function solveGeometricAiLine(
       throttle,
       brake,
       longG,
-      latG: clamp(((vFinal[i] * vFinal[i]) / Math.max(4, rLocal) / 9.81) * insideSign, -2.5, 2.5),
+      latG: clamp(absLatG * insideSign, -2.5, 2.5),
+      latGripUsagePct: Math.round(latUsageRatio * 100),
+      availBrakePct: Math.round((availB / Math.max(0.35, model.pureBrakeLimitG)) * 100),
       state,
       t,
     });

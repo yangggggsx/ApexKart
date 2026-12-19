@@ -1,5 +1,6 @@
 import type { TrackModel } from './trackModel';
 import type { RaceReview, ModelEvidence } from './raceReview';
+import type { VehicleDynamicsModel } from './vehicleDynamics';
 export type VboCoordFormat = 'auto' | 'racelogic_minutes' | 'ddmm' | 'decimal_deg';
 
 export const SIM_LAP_NUMBER = -1;
@@ -234,6 +235,7 @@ export interface SessionAnalytics {
   physicsLimitLapTime: number;
   sessionGripLimitG: number;
   sessionBrakeLimitG: number;
+  vehicleModel: VehicleDynamicsModel;
   alignedPoints: AlignedPoint[];
   corners: CornerSegment[];
   insights: CoachingInsight[];

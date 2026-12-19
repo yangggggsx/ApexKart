@@ -7,7 +7,7 @@ import {
   detectStartFinishLine,
   splitLaps,
 } from './lapEngine';
-import { buildAccelEnvelope, processSessionPhysics } from './physics';
+import { processSessionPhysics } from './physics';
 import { estimateSessionLimits, solvePhysicsLimitLap } from './physicsLimitSolver';
 import {
   AlignedPoint,
@@ -313,14 +313,11 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
     theoreticalBestLapTime,
   } = alignAndSegmentLaps(allLaps, realRefLapNum, realTargetLapNum, config.track);
 
-  // Physics-limit solver using straight-line power + braking + GPS curvature + session grip limit
+  // Rigorous Vehicle Dynamics identification + Friction-Ellipse QSS physics solver
   const validSamples = currentPool.flatMap((l) => l.samples);
   const limits = estimateSessionLimits(validSamples);
-  const accelEnvelope = buildAccelEnvelope(
-    validSamples.map((p) => p.speedKmh),
-    validSamples.map((p) => p.longG),
-    validSamples.map((p) => p.latG),
-  );
+  const vehicleModel = limits.vehicleModel;
+  const accelEnvelope = vehicleModel.accelCurve;
 
   const solved = solvePhysicsLimitLap({
     alignedPoints: rawAligned,
@@ -422,6 +419,7 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
     physicsLimitLapTime: solved.physicsLimitLapTime,
     sessionGripLimitG: limits.sessionGripLimitG,
     sessionBrakeLimitG: limits.sessionBrakeLimitG,
+    vehicleModel,
     alignedPoints: finalAligned,
     corners: finalCorners,
     insights,

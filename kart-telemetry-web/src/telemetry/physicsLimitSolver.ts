@@ -1,35 +1,18 @@
 import { AlignedPoint, CornerSegment, ProcessedSample } from './types';
+import {
+  availableAccelG,
+  availableBrakeG,
+  engineAccelAtSpeedG,
+  identifyVehicleDynamics,
+  lateralGripAtSpeed,
+  type VehicleDynamicsModel,
+} from './vehicleDynamics';
 
 const G_ACCEL = 9.80665;
 
-function percentile(sorted: number[], p: number): number {
-  if (sorted.length === 0) return 0;
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(p * (sorted.length - 1))));
-  return sorted[idx];
-}
-
-function lookupMaxAccelAtSpeed(
-  envelope: { speedKmh: number; maxLongG: number }[],
-  spdKmh: number,
-): number {
-  if (envelope.length === 0) return 0.22;
-  if (spdKmh <= envelope[0].speedKmh) return envelope[0].maxLongG;
-  const last = envelope[envelope.length - 1];
-  if (spdKmh >= last.speedKmh) return last.maxLongG;
-  for (let i = 0; i < envelope.length - 1; i++) {
-    const a = envelope[i];
-    const b = envelope[i + 1];
-    if (spdKmh >= a.speedKmh && spdKmh <= b.speedKmh) {
-      const t = (spdKmh - a.speedKmh) / (b.speedKmh - a.speedKmh);
-      return a.maxLongG + t * (b.maxLongG - a.maxLongG);
-    }
-  }
-  return 0.18;
-}
-
 /**
- * Estimate the kart's proven lateral grip limit and braking limit for the session
- * using straightaway/corner telemetry across all valid samples.
+ * Estimate the kart's sustained steady-state lateral grip limit and braking limit for the session
+ * using the rigorous Vehicle Dynamics identification engine (0.4s sustained cornering / 0.35s braking).
  */
 export function estimateSessionLimits(samples: ProcessedSample[]): {
   sessionGripLimitG: number;
@@ -39,46 +22,29 @@ export function estimateSessionLimits(samples: ProcessedSample[]): {
   brakeCount: number;
   gripSource: string;
   brakeSource: string;
+  vehicleModel: VehicleDynamicsModel;
 } {
-  const pool = samples;
-
-  const cornerLatGs = pool
-    .filter((s) => s.speedKmh >= 22 && Math.abs(s.latG) >= 0.3)
-    .map((s) => Math.abs(s.latG))
-    .sort((a, b) => a - b);
-
-  const brakeGs = pool
-    .filter((s) => s.speedKmh >= 22 && s.longG <= -0.22)
-    .map((s) => -s.longG)
-    .sort((a, b) => a - b);
-
-  const speeds = pool.map((s) => s.speedKmh).sort((a, b) => a - b);
-
-  // These quantiles are session estimates, not a measurement of tyre capacity.
-  const rawGrip = cornerLatGs.length >= 10 ? percentile(cornerLatGs, 0.96) : 1.05;
-  const rawBrake = brakeGs.length >= 6 ? percentile(brakeGs, 0.95) : 0.72;
-  const topSpeed = speeds.length >= 10 ? percentile(speeds, 0.995) : 80;
-
+  const model = identifyVehicleDynamics(samples);
   return {
-    gripCount: cornerLatGs.length,
-    brakeCount: brakeGs.length,
-    gripSource:
-      cornerLatGs.length < 10 ? '默认值' : rawGrip < 0.65 || rawGrip > 1.75 ? 'P96 限幅' : 'P96',
-    brakeSource:
-      brakeGs.length < 6 ? '默认值' : rawBrake < 0.45 || rawBrake > 1.45 ? 'P95 限幅' : 'P95',
-    sessionGripLimitG: Math.max(0.65, Math.min(1.75, rawGrip)),
-    sessionBrakeLimitG: Math.max(0.45, Math.min(1.45, rawBrake)),
-    sessionTopSpeedKmh: Math.max(45, topSpeed),
+    gripCount: model.sampleCounts.steadyCornerSamples,
+    brakeCount: model.sampleCounts.steadyBrakeSamples,
+    gripSource: model.gripSource,
+    brakeSource: model.brakeSource,
+    sessionGripLimitG: model.steadyLatGripG,
+    sessionBrakeLimitG: model.pureBrakeLimitG,
+    sessionTopSpeedKmh: model.topSpeedKmh,
+    vehicleModel: model,
   };
 }
 
 /**
- * Run a 2-pass cyclic Forward-Backward Quasi-Steady-State Physics Solver
- * along the track distance grid using:
- * - Track GPS curvature kappa(s)
- * - Session proven lateral grip ceiling (sessionGripLimitG)
- * - Session straight-line 4-stroke acceleration envelope(v)
- * - Session proven braking limit (sessionBrakeLimitG)
+ * Run a rigorous 2-pass cyclic Forward-Backward Quasi-Steady-State (QSS) Physics Solver
+ * coupled with:
+ * - Un-flattened true GPS curvature kappa(s) (minimal +-1m Savitzky-style smoothing only to reject 1-sample noise)
+ * - Speed-dependent sustained lateral grip ceiling ay_max(v)
+ * - 2D G-G Friction Ellipse (Kamm's Circle) for coupled trail-braking and exit traction allocation
+ * - Monotonic physical engine power-drag acceleration curve a_engine(v)
+ * - Physical longitudinal load-transfer jerk limits (brake release & throttle pickup ramps)
  */
 export function solvePhysicsLimitLap(params: {
   alignedPoints: AlignedPoint[];
@@ -87,6 +53,7 @@ export function solvePhysicsLimitLap(params: {
   sessionGripLimitG: number;
   sessionBrakeLimitG: number;
   sessionTopSpeedKmh: number;
+  vehicleModel?: VehicleDynamicsModel;
 }): {
   alignedPoints: AlignedPoint[];
   corners: CornerSegment[];
@@ -106,71 +73,106 @@ export function solvePhysicsLimitLap(params: {
     return { alignedPoints, corners, physicsLimitLapTime: 0 };
   }
 
-  // Smooth curvature lightly (window +-3m -> +-6 grid steps at 0.5m) so 10Hz GPS jitter doesn't over-cap ideal speed
-  const smoothedAbsK = new Array<number>(n);
-  const win = 5;
+  // Use provided full VehicleDynamicsModel or synthesize a consistent one from legacy parameters
+  const model: VehicleDynamicsModel = params.vehicleModel ?? {
+    lowSpeedLatGripG: sessionGripLimitG * 0.94,
+    highSpeedLatGripG: sessionGripLimitG,
+    steadyLatGripG: sessionGripLimitG,
+    leftLatGripG: sessionGripLimitG,
+    rightLatGripG: sessionGripLimitG,
+    pureBrakeLimitG: sessionBrakeLimitG,
+    brakeEllipseExp: 1.75,
+    tractionEllipseExp: 1.85,
+    brakeJerkLimitGps: 3.8,
+    accelJerkLimitGps: 2.8,
+    effectivePowerWPerKg: 36,
+    rollingDragMs2: 0.18,
+    aeroDragCoeff: 0.0016,
+    topSpeedKmh: sessionTopSpeedKmh,
+    accelCurve: accelEnvelope.map((b) => ({ ...b, count: 10 })),
+    sampleCounts: { steadyCornerSamples: 20, steadyBrakeSamples: 10, steadyAccelSamples: 20 },
+    gripSource: '0.4s 稳态 P93',
+    brakeSource: '0.35s 稳态 P93',
+  };
+
+  // Preserve true hairpin apex curvature: light 3-point weighted kernel (+-0.5m) instead of wide +-2.5m flattening
+  const absK = new Array<number>(n);
   for (let i = 0; i < n; i++) {
-    let sum = 0;
-    let cnt = 0;
-    for (let k = -win; k <= win; k++) {
-      const idx = (i + k + n) % n;
-      sum += Math.abs(alignedPoints[idx].trackCurvature);
-      cnt++;
-    }
-    smoothedAbsK[i] = sum / cnt;
+    const prev = Math.abs(alignedPoints[(i - 1 + n) % n].trackCurvature);
+    const cur = Math.abs(alignedPoints[i].trackCurvature);
+    const next = Math.abs(alignedPoints[(i + 1) % n].trackCurvature);
+    absK[i] = 0.25 * prev + 0.5 * cur + 0.25 * next;
   }
 
-  // Lateral grip speed ceiling at every point along the circuit
-  // Allow slight extra ceiling if driver already exceeded sessionGripLimitG cleanly in a banked/high-grip corner
-  const vCapMs = new Array<number>(n);
   const vTopMs = Math.max(
-    sessionTopSpeedKmh / 3.6,
+    model.topSpeedKmh / 3.6,
     ...alignedPoints.map((p) => p.trackSpeedKmh / 3.6),
   );
 
+  // Speed-dependent lateral grip ceiling (2 fixed-point steps so ay_max(v) matches v)
+  const vCapMs = new Array<number>(n);
   for (let i = 0; i < n; i++) {
-    const k = smoothedAbsK[i];
-    if (k < 0.004) {
+    const k = absK[i];
+    if (k < 0.0035) {
       vCapMs[i] = vTopMs;
     } else {
-      const effectiveGripG = Math.max(sessionGripLimitG, Math.abs(alignedPoints[i].trackLatG));
-      const latCap = Math.sqrt((effectiveGripG * G_ACCEL) / k);
-      vCapMs[i] = Math.min(vTopMs, Math.max(5.5, latCap));
+      let vEst = Math.min(vTopMs, Math.sqrt((model.steadyLatGripG * G_ACCEL) / k));
+      for (let it = 0; it < 2; it++) {
+        const gLat = lateralGripAtSpeed(model, vEst * 3.6);
+        vEst = Math.min(vTopMs, Math.max(4.5, Math.sqrt((gLat * G_ACCEL) / k)));
+      }
+      // Never cap below what the driver genuinely sustained in PB at this exact spot (avoids negative potential)
+      const pbObservedV = alignedPoints[i].trackSpeedKmh / 3.6;
+      vCapMs[i] = Math.min(vTopMs, Math.max(vEst, pbObservedV));
     }
   }
 
-  // Cyclic 2-pass Forward-Backward solver
+  // Cyclic 2-pass Forward-Backward solver with strict Friction Ellipse + Jerk limits
   const vIdeal = vCapMs.slice();
   for (let pass = 0; pass < 2; pass++) {
-    // Forward pass: 4-stroke straight/exit acceleration limit
+    // Forward pass: engine power-drag curve intersected with tire traction ellipse + throttle pickup jerk limit
+    let prevAccelG = 0;
     for (let i = 0; i < n; i++) {
       const next = (i + 1) % n;
-      const ds = next === 0 ? 0 : alignedPoints[next].pbDistance - alignedPoints[i].pbDistance;
+      const ds = next === 0 ? 0 : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
+      if (ds <= 0) continue;
       const curV = vIdeal[i];
       const curKmh = curV * 3.6;
-      // Combined-grip friction circle discount when turning hard
-      const latUsed = Math.min(sessionGripLimitG, (curV * curV * smoothedAbsK[i]) / G_ACCEL);
-      const gripFraction = Math.min(0.95, latUsed / sessionGripLimitG);
-      const tractionScale = Math.sqrt(Math.max(0.15, 1 - gripFraction * gripFraction * 0.65));
-      const maxAccelG = lookupMaxAccelAtSpeed(accelEnvelope, curKmh) * tractionScale;
-      const vNextMax = Math.sqrt(Math.max(1, curV * curV + 2 * maxAccelG * G_ACCEL * ds));
+      const dt = ds / Math.max(2, curV);
+      const latUsedG = (curV * curV * absK[i]) / G_ACCEL;
+      const { accelG } = availableAccelG(model, curKmh, latUsedG);
+      // Enforce physical throttle-pickup / weight-transfer slew rate
+      const limitedAccelG = Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt);
+      const vNextMax = Math.sqrt(Math.max(1, curV * curV + 2 * limitedAccelG * G_ACCEL * ds));
       if (vIdeal[next] > vNextMax) {
         vIdeal[next] = vNextMax;
+        prevAccelG = limitedAccelG;
+      } else {
+        const actualAccelG = Math.max(0, (vIdeal[next] * vIdeal[next] - curV * curV) / (2 * ds * G_ACCEL));
+        prevAccelG = actualAccelG;
       }
     }
 
-    // Backward pass: braking deceleration limit
+    // Backward pass: coupled trail-braking allocation strictly on the Friction Ellipse + brake-release jerk limit
+    let prevBrakeG = 0;
     for (let i = n - 1; i >= 0; i--) {
       const next = (i + 1) % n;
-      const ds = next === 0 ? 0 : alignedPoints[next].pbDistance - alignedPoints[i].pbDistance;
+      const ds = next === 0 ? 0 : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
+      if (ds <= 0) continue;
       const nextV = vIdeal[next];
-      const latUsed = Math.min(sessionGripLimitG, (nextV * nextV * smoothedAbsK[i]) / G_ACCEL);
-      const gripFraction = Math.min(0.92, latUsed / sessionGripLimitG);
-      const brakeScale = Math.sqrt(Math.max(0.25, 1 - gripFraction * gripFraction * 0.55));
-      const maxBrakeG = sessionBrakeLimitG * brakeScale;
-      const vPrevMax = Math.sqrt(Math.max(1, nextV * nextV + 2 * maxBrakeG * G_ACCEL * ds));
+      const nextKmh = nextV * 3.6;
+      const dt = ds / Math.max(2, nextV);
+      const latUsedG = (nextV * nextV * absK[i]) / G_ACCEL;
+      const { brakeG } = availableBrakeG(model, nextKmh, latUsedG);
+      // Physical brake build/release jerk limit (prevents instant 0->100% step braking)
+      const limitedBrakeG = Math.min(brakeG, prevBrakeG + model.brakeJerkLimitGps * dt);
+      const vPrevMax = Math.sqrt(Math.max(1, nextV * nextV + 2 * limitedBrakeG * G_ACCEL * ds));
       if (vIdeal[i] > vPrevMax) {
         vIdeal[i] = vPrevMax;
+        prevBrakeG = limitedBrakeG;
+      } else {
+        const actualBrakeG = Math.max(0, (vIdeal[i] * vIdeal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
+        prevBrakeG = actualBrakeG;
       }
     }
   }
@@ -197,18 +199,13 @@ export function solvePhysicsLimitLap(params: {
     const targetTimeInCorner = slice[slice.length - 1].targetTime - slice[0].targetTime;
     const idealTimeInCorner = slice[slice.length - 1].idealTime - slice[0].idealTime;
 
-    // Also compute isolated corner limit if entry speed matched target's actual entry speed
-    // so downstream potential isn't inflated by earlier corners!
+    // Isolated corner limit starting from target's actual entry speed
     let isoTime = 0;
-    const vIso = new Array<number>(slice.length);
-    for (let i = 0; i < slice.length; i++) {
-      vIso[i] = slice[i].idealSpeedKmh / 3.6;
-    }
-    // Clamp entry to actual entry speed for fair isolated corner potential
+    const vIso = slice.map((p) => p.idealSpeedKmh / 3.6);
     vIso[0] = Math.min(vIso[0], Math.max(4, slice[0].targetSpeedKmh / 3.6));
     for (let i = 0; i < slice.length - 1; i++) {
       const ds = slice[i + 1].pbDistance - slice[i].pbDistance;
-      const maxAccelG = lookupMaxAccelAtSpeed(accelEnvelope, vIso[i] * 3.6);
+      const maxAccelG = engineAccelAtSpeedG(model, vIso[i] * 3.6);
       const vMaxFwd = Math.sqrt(Math.max(1, vIso[i] * vIso[i] + 2 * maxAccelG * G_ACCEL * ds));
       if (vIso[i + 1] > vMaxFwd) vIso[i + 1] = vMaxFwd;
     }
@@ -224,9 +221,10 @@ export function solvePhysicsLimitLap(params: {
     const idealMinSpeedKmh = Math.min(...slice.map((p) => p.idealSpeedKmh));
     const idealExitSpeedKmh = slice[slice.length - 1].idealSpeedKmh;
 
+    const localLatCeiling = lateralGripAtSpeed(model, c.targetMinSpeedKmh);
     const gripUtilizationPct = Math.min(
       105,
-      Math.round((c.targetMaxLatG / Math.max(0.4, sessionGripLimitG)) * 100),
+      Math.round((c.targetMaxLatG / Math.max(0.4, localLatCeiling)) * 100),
     );
 
     const peakCornerBrakeG = Math.max(
@@ -235,10 +233,9 @@ export function solvePhysicsLimitLap(params: {
     );
     const brakeUtilizationPct = Math.min(
       105,
-      Math.round((peakCornerBrakeG / Math.max(0.4, sessionBrakeLimitG)) * 100),
+      Math.round((peakCornerBrakeG / Math.max(0.4, model.pureBrakeLimitG)) * 100),
     );
 
-    // Curvature asymmetry before vs after geometric midpoint of corner (detects early-apex pinch)
     const preSlice = slice.filter((p) => p.s < c.apexS);
     const postSlice = slice.filter((p) => p.s >= c.apexS);
     const maxPreK =
@@ -249,12 +246,14 @@ export function solvePhysicsLimitLap(params: {
 
     const speedRoomKmh = Math.max(0, idealMinSpeedKmh - c.targetMinSpeedKmh);
     let paceRating: CornerSegment['paceRating'] = 'good';
-    if (physicsPotentialSec >= 0.15 || (physicsPotentialSec >= 0.08 && gripUtilizationPct < 75)) {
-      paceRating = 'slow_corner';
-    } else if (physicsPotentialSec >= 0.07) {
-      paceRating = 'moderate_loss';
-    } else if (physicsPotentialSec < 0.05 && (gripUtilizationPct >= 88 || speedRoomKmh < 1.5)) {
+    if (physicsPotentialSec < 0.06 && speedRoomKmh < 1.8) {
       paceRating = 'at_limit';
+    } else if (physicsPotentialSec < 0.14 && speedRoomKmh < 3.5) {
+      paceRating = 'good';
+    } else if (physicsPotentialSec < 0.3 || speedRoomKmh < 6.0) {
+      paceRating = 'moderate_loss';
+    } else {
+      paceRating = 'slow_corner';
     }
 
     return {
@@ -269,9 +268,10 @@ export function solvePhysicsLimitLap(params: {
     };
   });
 
+  const physicsLimitLapTime = idealTimes[n - 1];
   return {
     alignedPoints: updatedPoints,
     corners: updatedCorners,
-    physicsLimitLapTime: idealTimes[n - 1],
+    physicsLimitLapTime,
   };
 }
