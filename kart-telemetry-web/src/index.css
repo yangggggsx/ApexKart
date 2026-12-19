@@ -1,0 +1,446 @@
+@import 'tailwindcss';
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background-color: #020617;
+  color: #f1f5f9;
+  font-family: var(--ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Race analysis */
+.race {
+  font-size: 13px;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+.race-panel {
+  background: #0d1629;
+  border: 1px solid #202e44;
+  border-radius: 14px;
+  padding: 16px;
+  min-width: 0;
+}
+.race-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 12px;
+}
+.race-grid > * {
+  min-width: 0;
+}
+.race-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.race h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+.race h3 svg {
+  color: #fbbf24;
+}
+.race p {
+  font-size: 12px;
+  line-height: 1.7;
+  color: #a1b1c8;
+}
+.race :is(button, select, input) {
+  border: 1px solid #30415b;
+  border-radius: 7px;
+  background: #15223a;
+  color: #e2e8f0;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.race :is(button, select) {
+  cursor: pointer;
+}
+.race button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.race button:hover {
+  border-color: #e0a736;
+}
+.race button[aria-pressed='true'],
+.race button.race-primary {
+  background: #fbbf24;
+  border-color: #fbbf24;
+  color: #0f172a;
+  font-weight: 600;
+}
+.race label {
+  display: grid;
+  gap: 5px;
+  color: #b6c5da;
+  font-size: 12px;
+  min-width: 0;
+}
+.race table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.race :is(th, td) {
+  text-align: right;
+  padding: 8px 10px;
+  border-bottom: 1px solid #23324a;
+}
+.race :is(th, td):first-child {
+  text-align: left;
+}
+.race th {
+  color: #9eafc9;
+  font-weight: 500;
+}
+.race td {
+  font-family: var(--data);
+}
+.race-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  color: #9eafc9;
+  background: #070f20;
+  padding: 12px;
+  border-radius: 10px;
+}
+.race-metrics strong {
+  display: block;
+  font: 700 18px var(--timing);
+  margin-top: 4px;
+}
+@media (max-width: 980px) {
+  .race-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .race-panel {
+    padding: 12px;
+  }
+  .race-metrics {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .race :is(th, td) {
+    padding: 8px 6px;
+  }
+  .race :is(button, select) {
+    min-height: 36px;
+  }
+  .race .race-head > div {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}
+
+/* Distance-synchronised lap viewer */
+.duel-row,
+.duel .clip-import {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.duel .clip-import {
+  position: relative;
+  cursor: pointer;
+  border-radius: 7px;
+  color: #061325;
+  font-weight: 600;
+  background: #fbbf24;
+  padding: 7px 12px;
+}
+.duel .clip-import:focus-within,
+.duel-plot:focus-within {
+  outline: 2px solid #38bdf8;
+}
+.duel button:disabled,
+.duel select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.duel-lane {
+  background: #0d1629;
+  border: 1px solid #263955;
+  border-radius: 14px;
+  overflow: hidden;
+  min-width: 0;
+}
+.duel-screen {
+  position: relative;
+  background: #030813;
+  aspect-ratio: 16 / 9;
+  max-height: min(46vh, 480px);
+  width: 100%;
+  overflow: hidden;
+}
+.duel-screen video {
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+.duel-map {
+  position: absolute;
+  inset: 11%;
+  width: 78%;
+  height: 78%;
+}
+.duel-mini,
+.duel-badge,
+.duel-hud {
+  position: absolute;
+  border-radius: 7px;
+  background: #030915d9;
+  padding: 4px 8px;
+}
+.duel-mini {
+  top: 4%;
+  right: 2%;
+  width: 23%;
+  height: 26%;
+}
+.duel-badge {
+  left: 2%;
+  top: 4%;
+  font: 12px var(--data);
+}
+.duel-hud {
+  left: 2%;
+  bottom: 4%;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+.duel-hud b {
+  font: 700 clamp(18px, 2.2vw, 34px) var(--timing);
+  color: white;
+}
+.duel-data {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto auto;
+  align-items: center;
+  color: #bdcde2;
+  font: 12px var(--data);
+  gap: 14px;
+  padding: 6px 12px;
+}
+.duel-data meter {
+  width: 100%;
+  height: 10px;
+  background: none;
+}
+.duel-data meter::-webkit-meter-bar {
+  background: #25334a;
+  border: 0;
+}
+.duel-data meter::-webkit-meter-optimum-value {
+  background: #34d399;
+}
+.duel-data div:nth-child(2) meter::-webkit-meter-optimum-value {
+  background: #fb7185;
+}
+.duel-plot {
+  position: relative;
+  background: repeating-linear-gradient(90deg, #1a293b 0 1px, transparent 1px 10%), #050d1c;
+  border-radius: 6px;
+}
+.duel-plot input {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  touch-action: pan-y;
+}
+@media (max-width: 540px) {
+  .duel-data {
+    gap: 6px;
+    font-size: 10px;
+    padding-inline: 8px;
+  }
+  .duel-data svg {
+    width: 32px;
+  }
+  .duel .duel-row {
+    gap: 6px;
+  }
+}
+
+/* Personal driving coach */
+.coach button.coach-test[aria-pressed='true'] {
+  background: #38285b;
+  color: #ddd6fe;
+  border-color: #8268b8;
+}
+.coach button.coach-rank {
+  width: 100%;
+  justify-content: space-between;
+  background: #0a1325;
+  gap: 8px;
+  padding: 9px 11px;
+}
+.coach-rank b {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.coach-rank span {
+  color: #fbbf24;
+  font-family: var(--data);
+}
+.coach-bars {
+  display: flex;
+  align-items: end;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 10px 8px;
+  background: #070f20;
+  border-radius: 9px;
+}
+.coach-bars > div {
+  flex: 1;
+  min-width: 52px;
+  text-align: center;
+  font: 11px var(--data);
+}
+.coach-bars > div > div {
+  width: 68%;
+  margin: 5px auto;
+  border-radius: 3px;
+}
+.coach-bars small {
+  font-size: 12px;
+}
+.coach-steps,
+.coach-splits {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.coach-steps > div {
+  background: #080f20;
+  border-radius: 10px;
+  padding: 15px;
+  border: 1px solid #1f304a;
+}
+.coach-steps small {
+  color: #fbbf24;
+  font: 12px var(--data);
+}
+.coach-steps h3 {
+  margin: 10px 0 5px;
+}
+.coach-splits {
+  font-size: 12px;
+}
+.coach-splits span {
+  white-space: nowrap;
+  font-family: var(--data);
+}
+.coach summary {
+  cursor: pointer;
+  color: #7dd3fc;
+}
+.coach .race-head h3 {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  .coach-steps {
+    grid-template-columns: 1fr;
+  }
+  .coach-splits span {
+    display: block;
+  }
+  .coach .race-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.history {
+  overflow-wrap: anywhere;
+}
+.history button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.history-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 12px;
+}
+.history-scroll {
+  overflow: auto;
+  max-height: 380px;
+}
+.history-scroll thead {
+  position: sticky;
+  top: 0;
+  background: #0d1629;
+}
+.trend {
+  position: relative;
+  height: 175px;
+  margin: 23px 14px 16px 60px;
+  background: linear-gradient(180deg, transparent, #13233d);
+}
+.trend-grid {
+  position: absolute;
+  height: 1px;
+  background: #24344b;
+  width: 100%;
+}
+.trend-grid span {
+  white-space: nowrap;
+  position: absolute;
+  right: calc(100% + 9px);
+  transform: translateY(-50%);
+  font: 500 12px var(--data);
+  color: #94a3b8;
+}
+.history .trend button {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 0;
+}
+.history .trend button:hover {
+  background: #94a3b81a;
+}
+.trend button i {
+  position: absolute;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border: 1px solid #0d1629;
+  border-radius: 50%;
+}
+.history .trend button:hover i {
+  outline: 2px solid white;
+}

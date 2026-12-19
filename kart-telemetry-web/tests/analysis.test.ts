@@ -1,0 +1,164 @@
+import { expect, it, describe } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { NoValidLapError, sampleAtSessionTime } from '../src/telemetry/analyzeSession';
+import { comparisonGaps } from '../src/telemetry/coachEngine';
+import { currentLapAt, videoLaps } from '../src/telemetry/videoTimeline';
+import { parseVbo } from '../src/telemetry/vboParser';
+import { processSessionPhysics } from '../src/telemetry/physics';
+import { splitLaps } from '../src/telemetry/lapEngine';
+import { run, sample, csv, circle, scale } from './helpers';
+
+const base = run();
+describe('timing invariants', () => {
+  it.each([1, 2, 3, 4, 5])('L%i vs itself has exactly zero difference', (n) => {
+    const a = run({ referenceLapNumber: n, targetLapNumber: n });
+    expect(a.corners.length).toBeGreaterThan(0);
+    expect(
+      a.alignedPoints.every(
+        (p) => p.deltaT === 0 && p.speedDiffKmh === 0 && p.lateralOffsetM === 0,
+      ),
+    ).toBe(true);
+    for (const c of a.corners) {
+      expect(c.refMinSpeedKmh).toBe(c.targetMinSpeedKmh);
+      expect(c.deltaSeconds).toBe(0);
+    }
+  });
+
+  it.each([
+    [1, 2],
+    [2, 3],
+    [3, 4],
+    [4, 1],
+  ])('L%i vs L%i closes at actual crossing time', (r, t) => {
+    const a = run({ referenceLapNumber: r, targetLapNumber: t });
+    const end = a.alignedPoints.at(-1)!;
+    expect(a.alignedPoints[0].deltaT).toBe(0);
+    expect(end.deltaT).toBe(a.laps[t - 1].lapTime - a.laps[r - 1].lapTime);
+    expect(end.s).toBeCloseTo(a.laps[2].distanceM, 7);
+    expect(a.corners.map((c) => [c.entryS, c.apexS, c.exitS, c.direction])).toEqual(
+      base.corners.map((c) => [c.entryS, c.apexS, c.exitS, c.direction]),
+    );
+    expect(a.theoreticalBestLapTime).toBe(base.theoreticalBestLapTime);
+    expect(a.physicsLimitLapTime).toBe(base.physicsLimitLapTime);
+    expect(a.alignedPoints.every((p, i, pts) => !i || p.targetTime >= pts[i - 1].targetTime)).toBe(
+      true,
+    );
+  });
+
+  it('does not fabricate a valid lap for a straight line or bad finish gate', () => {
+    expect(() => run(csv(201, (i) => [i / 10, i, 0, 36]))).toThrow(NoValidLapError);
+    expect(() =>
+      run({ customGatePoints: { p1: { x: 900, y: 0 }, p2: { x: 900, y: 20 } } }),
+    ).toThrow(NoValidLapError);
+  });
+  it('rejects parked data before spatial projection', () => {
+    expect(() => run(csv(201, (i) => [i / 10, 0, 0, 0]))).toThrow(/静止/);
+  });
+  it('rejects a reversed gate', () => {
+    const g = base.startFinishLine;
+    const reversed = { ...g, direction: { dx: -g.direction.dx, dy: -g.direction.dy } };
+    expect(splitLaps(base.allSamples, reversed)).toHaveLength(0);
+  });
+  it('matches a known circular period and curvature without inventing scrub', () => {
+    const a = run(circle());
+    expect(a.laps.length).toBeGreaterThan(2);
+    for (const l of a.laps) expect(l.lapTime).toBeCloseTo((2 * Math.PI * 25) / 13, 3);
+    expect(a.allSamples[200].curvature).toBeCloseTo(1 / 25, 4);
+    expect(a.allSamples[200].latG).toBeCloseTo(13 ** 2 / (9.80665 * 25), 3);
+    expect(a.allSamples.every((p) => p.driverState !== 'scrub')).toBe(true);
+    expect(a.insights.some((i) => i.category === 'scrub')).toBe(false);
+    expect(a.brakeSource).toBe('默认值');
+  });
+  it('marks a lap spanning a gap invalid and never selects it', () => {
+    const [head, body] = sample.fileText.split('[data]\n');
+    const rows = body.split('\n');
+    rows.splice(Math.round((base.laps[2].startTime + 5) * 10), 3);
+    const a = run({
+      fileText: head + '[data]\n' + rows.join('\n'),
+      customGatePoints: base.startFinishLine,
+      referenceLapNumber: 3,
+      targetLapNumber: 3,
+    });
+    expect(a.quality.gapCount).toBe(1);
+    expect(a.laps[2].isValidFlyingLap).toBe(false);
+    expect([a.targetLapNumber, a.referenceLapNumber, a.bestLapNumber]).not.toContain(3);
+  });
+});
+
+describe('comparison, model and video isolation', () => {
+  it('uses the actual PB independent of reference and a single model gap', () => {
+    const a = run({ referenceLapNumber: 2, targetLapNumber: 4 });
+    expect(a.bestLapNumber).toBe(3);
+    expect(comparisonGaps(a).pbGap).toBeCloseTo(0.099, 3);
+    const insight = a.insights.find((i) => i.id === 'session-physics-limit')!;
+    expect(insight.timeImpactSec).toBe(comparisonGaps(a).modelGap);
+    expect(insight.title).toContain(comparisonGaps(a).modelGap.toFixed(2));
+    expect(base.insights.find((i) => i.cornerId === 'T1')?.actionTip).toContain('入口');
+    expect(JSON.stringify(a.insights)).not.toMatch(/晚刹|绝对空间|推迟/);
+  });
+  it.each([circle(42, 25), { fileName: 'bad.csv', fileText: 'not a log' }])(
+    'ignores an unrelated or malformed external file',
+    (file) => {
+      const a = run({ externalRefFile: file, referenceLapNumber: 0 });
+      expect(a.externalRefSourceName).toBeNull();
+      expect(a.quality.warnings.join('')).toContain('已忽略');
+      expect(a.referenceLapNumber).toBe(base.referenceLapNumber);
+      expect(a.physicsLimitLapTime).toBe(base.physicsLimitLapTime);
+      expect(a.sessionGripLimitG).toBe(base.sessionGripLimitG);
+      expect(a.sessionBrakeLimitG).toBe(base.sessionBrakeLimitG);
+      expect(a.theoreticalBestLapTime).toBe(base.theoreticalBestLapTime);
+    },
+  );
+  it('keeps a same-track external reference out of the model, PB, cuts and HUD', () => {
+    const a = run({ externalRefFile: sample });
+    expect(a.referenceLapNumber).toBe(0);
+    expect(a.externalResidualM).toBeCloseTo(0, 8);
+    expect(a.physicsLimitLapTime).toBe(base.physicsLimitLapTime);
+    expect(a.theoreticalBestLapTime).toBe(base.theoreticalBestLapTime);
+    expect(a.alignedPoints.every((p) => Math.abs(p.deltaT) < 0.001)).toBe(true);
+    expect(videoLaps(a.laps).map((l) => l.lapNumber)).toEqual([1, 2, 3, 4, 5]);
+    expect(currentLapAt(a.laps, a.laps[0].startTime + 5)?.lapNumber).toBe(3);
+    expect(currentLapAt(a.laps, a.laps[2].startTime)?.lapNumber).toBe(2);
+    expect(sampleAtSessionTime(a.allSamples, -1)).toBeNull();
+    expect(sampleAtSessionTime(a.allSamples, 1e6)).toBeNull();
+  });
+});
+
+it('reads a 25 Hz real VBOX log and matches the recorded 1m54.62s best lap', () => {
+  const fileText = readFileSync('tests/fixtures/road-america.vbo', 'utf8');
+  const auto = run({ fileText });
+  expect(auto.laps).toHaveLength(2);
+  expect(auto.laps[auto.bestLapNumber - 1].lapTime).toBeCloseTo(114.62, 2);
+  const log = parseVbo(fileText, 'road-america.vbo');
+  expect(log.sampleRateHz).toBe(25);
+  expect(log.samples).toHaveLength(5951);
+  const { originLat, originLon } = processSessionPhysics(log);
+  // Horizontal gate through the Start coordinate in the original [laptiming] section.
+  const x = (-5279.37827 / 60 - originLon) * scale * Math.cos((originLat * Math.PI) / 180);
+  const y = (2627.87441 / 60 - originLat) * scale;
+  const a = run({ fileText, customGatePoints: { p1: { x: x - 20, y }, p2: { x: x + 20, y } } });
+  expect(a.laps).toHaveLength(2);
+  expect(a.laps[1].lapTime).toBeCloseTo(114.62, 2);
+  expect(a.laps[1].distanceM).toBeGreaterThan(6400);
+  expect(a.laps[1].maxSpeedKmh).toBeGreaterThan(240);
+  expect(a.laps[1].maxSpeedKmh).toBeLessThan(320);
+});
+
+it('keeps substantially faster same-track data out of the local model and sector pool', () => {
+  const ext = csv(base.allSamples.length, (i) => {
+    const s = base.allSamples[i];
+    return [
+      s.time / 1.2,
+      (s.lon + 90) * scale * Math.cos((38 * Math.PI) / 180),
+      (s.lat - 38) * scale,
+      s.velocityKmh * 1.2,
+    ];
+  });
+  const a = run({ externalRefFile: ext });
+  expect(a.referenceLapNumber).toBe(0);
+  expect(a.laps[0].lapTime).toBeLessThan(base.laps[2].lapTime - 6);
+  expect(a.sessionGripLimitG).toBe(base.sessionGripLimitG);
+  expect(a.physicsLimitLapTime).toBe(base.physicsLimitLapTime);
+  expect(a.theoreticalBestLapTime).toBe(base.theoreticalBestLapTime);
+  expect(a.corners.every((c) => c.bestSegmentLapNumber !== 0)).toBe(true);
+});
