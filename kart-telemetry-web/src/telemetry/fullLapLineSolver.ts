@@ -468,8 +468,11 @@ export function solveFullLapOptimalLineCore(params: {
     denseD[i] = lo <= hi ? clamp(rawOff, lo, hi) : 0.5 * (denseLeftOff[i] + denseRightOff[i]);
   }
 
-  const rawSmoothD = smoothCyclic(denseD, 2, 1);
-  const smoothD = rawSmoothD.map((off, i) => clamp(off, denseRightOff[i], denseLeftOff[i]));
+  // Clamp dense interpolation to proven GPS bounds BEFORE final light smoothing so boundary corners never inject kinks
+  const clampedDenseD = denseD.map((off, i) => clamp(off, denseRightOff[i], denseLeftOff[i]));
+  const smoothD = smoothCyclic(clampedDenseD, 2, 1).map((off, i) =>
+    clamp(off, denseRightOff[i] - 0.05, denseLeftOff[i] + 0.05),
+  );
   const coords = smoothD.map((off, i) => ({
     s: spine[i].s,
     x: spine[i].x + spine[i].nx * off,
@@ -568,7 +571,6 @@ export function solveFullLapOptimalLineCore(params: {
 
   const solveProfileOnPath = (
     pathCoords: { s: number; x: number; y: number; off: number }[],
-    enforcePbFloor: boolean,
   ) => {
     const rawSignedK = new Array<number>(n);
     const segDs = new Array<number>(n);
@@ -596,6 +598,8 @@ export function solveFullLapOptimalLineCore(params: {
     const dKds = smoothCyclic(rawDKds, clamp(Math.round(1.2 / Math.max(0.25, avgDs)), 1, 3), 1);
 
     // Speed ceiling = min(steady-state lateral grip cap, S-bend reversal weight-transfer cap)
+    // Symmetric empirical consistency: whenever a trajectory is at least as smooth as PB (absK <= pbK * 1.08),
+    // its local grip cap cannot contradict PB's proven speed on this exact asphalt (fair apples-to-apples!).
     const vCapMs = new Array<number>(n);
     for (let i = 0; i < n; i++) {
       const absK = Math.abs(signedK[i]);
@@ -609,17 +613,14 @@ export function solveFullLapOptimalLineCore(params: {
         }
         vLat = vEst;
       }
-      let vTransfer =
+      const vTransfer =
         isReversal[i] && dKds[i] > 0.003
           ? Math.cbrt((model.lateralJerkLimitGps * 0.85 * G_ACCEL) / dKds[i])
           : topSpeedMs;
-      // Weight-transfer cap cannot contradict empirical speed this kart already survived through the same reversal
-      if (vTransfer < localProvenSpeedMs[i] && absK <= Math.abs(pbSignedK[i]) * 1.15) {
-        vTransfer = localProvenSpeedMs[i];
-      }
       const baseCap = Math.min(topSpeedMs, vLat, vTransfer);
-      const pbFloor = enforcePbFloor ? aligned[i].trackSpeedKmh / 3.6 : 0;
-      vCapMs[i] = Math.min(topSpeedMs, Math.max(baseCap, pbFloor));
+      const pbObservedV = aligned[i].trackSpeedKmh / 3.6;
+      const provenFloor = absK <= Math.abs(pbSignedK[i]) * 1.08 + 0.002 ? pbObservedV : 0;
+      vCapMs[i] = Math.min(topSpeedMs, Math.max(baseCap, provenFloor));
     }
 
     // Unified First-Principles Jerk-Constrained ODE Solver (exact same physics engine as Workbench, ZERO post-hoc smoothing!)
@@ -635,16 +636,35 @@ export function solveFullLapOptimalLineCore(params: {
     return { vFinal: solved.vMs, axG: solved.axG, times: solved.times, distSum: solved.distSum, signedK, dKds, segDs };
   };
 
-  // Run EXACT same unified ODE solver on PB's actual path AND on the closed-loop optimal racing line
-  const sameLineRes = solveProfileOnPath(pbPathCoords, true);
-  const rawOptRes = solveProfileOnPath(coords, false);
-
-  // Choose whichever physically solved trajectory is strictly faster under the unified ODE so
-  // lapTimeSec and points[n-1].t are always 100% consistent.
+  // Strict apples-to-apples ODE evaluation on PB path vs min-curvature optimal line inside pure GPS envelope
+  const sameLineRes = solveProfileOnPath(pbPathCoords);
   const sameLineLapTimeSec = sameLineRes.times[n - 1];
-  const useOpt = rawOptRes.times[n - 1] <= sameLineLapTimeSec;
-  const optRes = useOpt ? rawOptRes : sameLineRes;
-  const chosenCoords = useOpt ? coords : pbPathCoords;
+
+  let optRes = solveProfileOnPath(coords);
+  let chosenCoords = coords;
+  // If full min-curvature slightly lengthened a straight, line-search blends inside the GPS envelope for strict minimum ODE lap time
+  if (optRes.times[n - 1] > sameLineLapTimeSec) {
+    let bestRes = sameLineRes;
+    let bestCoords = pbPathCoords;
+    for (const alpha of [0.7, 0.4]) {
+      const blended = smoothD.map((off, i) => {
+        const bOff = off * alpha;
+        return {
+          s: spine[i].s,
+          x: spine[i].x + spine[i].nx * bOff,
+          y: spine[i].y + spine[i].ny * bOff,
+          off: bOff,
+        };
+      });
+      const candRes = solveProfileOnPath(blended);
+      if (candRes.times[n - 1] < bestRes.times[n - 1]) {
+        bestRes = candRes;
+        bestCoords = blended;
+      }
+    }
+    optRes = bestRes;
+    chosenCoords = bestCoords;
+  }
   const lapTimeSec = optRes.times[n - 1];
 
   // Build final FullLapLinePoint array directly from ODE state (vFinal + axG)

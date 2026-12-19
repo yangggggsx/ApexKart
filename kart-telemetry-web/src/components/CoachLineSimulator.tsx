@@ -394,26 +394,14 @@ function renderCornerFrame(
       });
       ctx.stroke();
     }
-
-    const kerbStart = Math.max(1, analysis.entryIdx);
-    const kerbEnd = Math.min(vis.innerEdge.length - 1, analysis.exitIdx);
-    for (let i = kerbStart; i < kerbEnd; i++) {
-      const a = toScreen(vis.innerEdge[i].x, vis.innerEdge[i].y);
-      const b = toScreen(vis.innerEdge[i + 1].x, vis.innerEdge[i + 1].y);
-      ctx.beginPath();
-      ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(b.sx, b.sy);
-      ctx.strokeStyle = i % 2 === 0 ? 'rgba(239, 68, 68, 0.85)' : 'rgba(248, 250, 252, 0.82)';
-      ctx.lineWidth = 4 * scaleUi;
-      ctx.stroke();
-    }
-  } else if ((wallSource === 'manual' || wallSource === 'sat_auto' || editingWalls)) {
+  } else {
+    // Render crisp dashed GPS inner/outer envelope (or manual wall bounds) directly over the real GPS satellite map
     ctx.save();
-    ctx.setLineDash([6 * scaleUi, 5 * scaleUi]);
-    ctx.lineWidth = (editingWalls ? 2.2 : 1.9) * scaleUi;
+    ctx.setLineDash([5 * scaleUi, 4 * scaleUi]);
+    ctx.lineWidth = (editingWalls ? 2.2 : 1.5) * scaleUi;
     for (const [edge, color] of [
-      [vis.innerEdge, 'rgba(248, 113, 113, 0.88)'],
-      [vis.outerEdge, 'rgba(226, 232, 240, 0.84)'],
+      [vis.innerEdge, wallSource === 'manual' || editingWalls ? 'rgba(248, 113, 113, 0.9)' : 'rgba(248, 113, 113, 0.58)'],
+      [vis.outerEdge, wallSource === 'manual' || editingWalls ? 'rgba(226, 232, 240, 0.88)' : 'rgba(226, 232, 240, 0.52)'],
     ] as const) {
       ctx.beginPath();
       edge.forEach((p, i) => {
@@ -797,8 +785,8 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const [mode, setMode] = useState<CompareMode>('ai');
   const [rightTab, setRightTab] = useState<RightTab>('plan');
   const [linkNext, setLinkNext] = useState<boolean>(false);
-  // Default to pure GPS coordinate view (100% decoupled from satellite imagery; satellite maps remain optional visual backdrops)
-  const [satProvider, setSatProvider] = useState<SatelliteProvider>('none');
+  // Default to rendering directly on the real GPS satellite map while keeping physics 100% driven by pure GPS trajectory bounds
+  const [satProvider, setSatProvider] = useState<SatelliteProvider>('esri');
   const [satOffset, setSatOffset] = useState<SatelliteOffset>(() =>
     loadSatelliteOffset(session.originLat, session.originLon),
   );
@@ -1390,7 +1378,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <label className="coach-inline-ctl" title="纯视觉参考底图（已与物理边界完全脱钩，不会影响 AI 赛车线计算）">
+            <label className="coach-inline-ctl" title="真实 GPS 卫星地图仅用于视觉叠加渲染，AI 走线严格按本节实测 GPS 最内/最外轨边界计算">
               <Globe size={12} className="text-sky-400" />
               <select
                 aria-label="参考底图"
@@ -1401,9 +1389,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                   if (next !== 'none') setLateralMag(1);
                 }}
               >
-                <option value="none">纯 GPS 坐标</option>
-                <option value="esri">Esri 卫星参考</option>
-                <option value="gaode">高德卫星参考</option>
+                <option value="esri">Esri 卫星图</option>
+                <option value="gaode">高德卫星图</option>
+                <option value="none">纯黑坐标图</option>
               </select>
             </label>
 
