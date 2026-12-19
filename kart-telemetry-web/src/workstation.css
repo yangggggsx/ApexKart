@@ -1,62 +1,38 @@
-/* ApexKart Pure Black Pitwall Workstation */
+/* ApexKart Apple-Native Pure Black Matte Grid */
 :root {
-  --surface: #000000;
-  --surface-2: #0a0a0a;
-  --edge: #222222;
-  --edge-bright: #3a3a3a;
+  --surface: #0b0b0c;
+  --surface-2: #121214;
+  --edge: #1c1c1f;
+  --edge-bright: #2e2e33;
   --canvas: #000000;
   --ink: #ffffff;
-  --muted: #8a8a8a;
+  --muted: #8a8a8e;
   --accent: #f59e0b;
   --accent-soft: rgba(245, 158, 11, 0.14);
   --blue: #38bdf8;
   --good: #22c55e;
   --loss: #f43f5e;
-  --ui: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
-  --data: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
-  --timing: 'Inter', var(--data);
+  --ui:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
+  --data: 'SF Mono', ui-monospace, Menlo, Monaco, monospace;
+  --timing: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', sans-serif;
   --font-sans: var(--ui);
   --font-mono: var(--data);
   --gutter: 0px;
-  --radius-card: 0px;
+  --gap: 5px;
+  --radius-card: 2px;
   --radius-ctl: 2px;
   --color-slate-950: #000000;
-  --color-slate-900: #050505;
-  --color-slate-800: #1a1a1a;
-  --color-slate-700: #2b2b2b;
-  --color-slate-400: #8f8f8f;
+  --color-slate-900: #0b0b0c;
+  --color-slate-800: #161618;
+  --color-slate-700: #26262a;
+  --color-slate-400: #8a8a8e;
   --color-amber-500: #f59e0b;
   --color-amber-400: #fbbf24;
   --color-amber-300: #fcd34d;
   --color-amber-200: #fde68a;
   --color-amber-950: #1f1404;
-}
-
-/* 5 Live-Switchable Font Presets */
-.apex[data-font='inter'] {
-  --ui: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --data: 'IBM Plex Mono', ui-monospace, monospace;
-  --timing: 'Inter', 'IBM Plex Mono', sans-serif;
-}
-.apex[data-font='plex'] {
-  --ui: 'IBM Plex Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --data: 'IBM Plex Mono', ui-monospace, monospace;
-  --timing: 'IBM Plex Sans', 'IBM Plex Mono', sans-serif;
-}
-.apex[data-font='barlow'] {
-  --ui: 'Barlow', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --data: 'JetBrains Mono', ui-monospace, monospace;
-  --timing: 'Barlow Condensed', 'Barlow', sans-serif;
-}
-.apex[data-font='dm'] {
-  --ui: 'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --data: 'Roboto Mono', ui-monospace, monospace;
-  --timing: 'DM Sans', 'Roboto Mono', sans-serif;
-}
-.apex[data-font='system'] {
-  --ui: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'SF Pro Text', sans-serif;
-  --data: 'SF Mono', ui-monospace, Menlo, monospace;
-  --timing: -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
 }
 body {
   background: var(--canvas);
@@ -111,8 +87,9 @@ body {
   position: sticky;
   top: 0;
   z-index: 30;
-  border-bottom: 1px solid var(--edge);
-  background: #000000;
+  border-bottom: none;
+  background: var(--surface);
+  margin-bottom: var(--gap);
 }
 .mast {
   width: 100%;
@@ -276,25 +253,41 @@ footer {
   font-size: 13px;
 }
 .workspace {
-  padding-bottom: 0;
+  padding-bottom: var(--gap);
 }
 .workspace > * + * {
-  margin-top: 0;
+  margin-top: var(--gap);
 }
 .workspace > .session-row + * {
-  margin-top: 0;
+  margin-top: var(--gap);
 }
 .workspace > .history,
 .workspace > .race {
   padding: 0;
 }
 .session-row {
-  gap: 18px;
+  gap: 16px;
   min-height: 46px;
   padding-inline: 18px;
-  border-bottom: 1px solid var(--edge);
-  background: #000000;
+  border-bottom: none;
+  background: var(--surface);
   font-size: 13px;
+}
+.vbo-inline-select {
+  height: 28px;
+  max-width: min(360px, 52vw);
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: #141416;
+  color: #a1a1aa;
+  padding: 0 10px;
+  font: 400 12px var(--data);
+  text-overflow: ellipsis;
+}
+.vbo-inline-select:hover,
+.vbo-inline-select:focus {
+  border-color: #2e2e33;
+  color: #ffffff;
 }
 .log-name {
   min-width: 0;
@@ -466,23 +459,22 @@ footer {
   background: var(--surface);
   border-radius: var(--radius-card);
   min-width: 0;
-  border: 1px solid var(--edge);
+  border: none;
 }
 
-/* Full-Bleed Edge-to-Edge Enlarged Hero Overview */
+/* Full-Bleed Edge-to-Edge Enlarged Hero Overview with crisp black seams */
 .overview-v2 {
   display: grid;
   grid-template-columns: minmax(420px, 1.35fr) minmax(0, 1.65fr);
-  gap: 0;
+  gap: var(--gap);
   margin: 0;
-  border-bottom: 1px solid var(--edge);
+  border: none;
   background: #000000;
 }
 .overview-hero {
-  background: #000000;
+  background: var(--surface);
   border: none;
-  border-right: 1px solid var(--edge);
-  border-radius: 0;
+  border-radius: var(--radius-card);
   padding: 22px 26px;
   display: flex;
   flex-direction: column;
@@ -597,27 +589,24 @@ footer {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 0;
+  gap: var(--gap);
+  background: #000000;
 }
 .overview-laps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
+  gap: var(--gap);
   flex: 1;
 }
 .lap-pill {
-  background: #000000;
+  background: var(--surface);
   border: none;
-  border-right: 1px solid var(--edge);
-  border-radius: 0;
+  border-radius: var(--radius-card);
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 6px;
-}
-.lap-pill:last-child {
-  border-right: none;
 }
 .lap-pill h2 {
   font-size: 12.5px;
@@ -654,10 +643,9 @@ footer {
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  background: #000000;
+  background: var(--surface);
   border: none;
-  border-top: 1px solid var(--edge);
-  border-radius: 0;
+  border-radius: var(--radius-card);
   padding: 12px 22px;
 }
 .targets-label {
@@ -794,20 +782,14 @@ footer {
   display: grid;
   grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.65fr);
   grid-template-areas: 'map scope' 'laps scope' 'forces corners';
-  gap: 0;
+  gap: var(--gap);
   align-items: stretch;
   background: #000000;
 }
 .desk > .instrument {
-  border-radius: 0;
+  border-radius: var(--radius-card);
   border: none;
-  border-right: 1px solid var(--edge);
-  border-bottom: 1px solid var(--edge);
-  background: #000000;
-}
-.desk > .scope,
-.desk > .corner-summary {
-  border-right: none;
+  background: var(--surface);
 }
 .circuit {
   grid-area: map;
@@ -880,7 +862,7 @@ footer {
   margin: 0;
   height: clamp(255px, min(22vw, 33vh), 398px);
   border-radius: 0;
-  background: #000000;
+  background: var(--surface);
 }
 .exit-focus {
   position: absolute;
@@ -1207,32 +1189,31 @@ footer {
 .coach .coach-steps > div,
 .coach button.coach-rank,
 .duel-screen {
-  background: #0d121b;
+  background: var(--surface);
 }
 .race-metrics {
-  border-radius: 10px;
-  padding: 14px;
-  border: 1px solid var(--edge);
+  border-radius: var(--radius-card);
+  padding: 0;
+  border: none;
 }
 .race-metrics strong {
-  font-size: 21px;
+  font-size: 22px;
 }
 .race p {
-  color: #97a6bc;
+  color: #8a8a8e;
   line-height: 1.65;
 }
-.race :is(th, td),
-.coach-steps > div {
-  border-color: var(--edge);
+.race :is(th, td) {
+  border-color: #161618;
 }
 .history-scroll thead {
-  background: #141a25;
+  background: var(--surface);
 }
 .trend {
-  background: linear-gradient(180deg, transparent, rgba(56, 189, 248, 0.07));
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.03));
 }
 .race-grid {
-  gap: 12px;
+  gap: var(--gap);
 }
 .race .race-head {
   gap: 12px;
@@ -1611,10 +1592,9 @@ footer {
   justify-content: space-between;
   gap: 16px;
   padding: 20px 24px;
-  border-radius: 0;
+  border-radius: var(--radius-card);
   border: none;
-  border-bottom: 1px solid var(--edge);
-  background: #000000;
+  background: var(--surface);
 }
 .session-list-table {
   width: 100%;
@@ -1719,10 +1699,9 @@ footer {
   justify-content: space-between;
   gap: 12px;
   padding: 12px 18px;
-  border-radius: 0;
+  border-radius: var(--radius-card);
   border: none;
-  border-bottom: 1px solid var(--edge);
-  background: #000000;
+  background: var(--surface);
 }
 .segmented-tabs {
   display: inline-flex;
@@ -1789,23 +1768,23 @@ footer {
   font-size: 12px;
   color: #e5e5e5;
 }
-.laps th {
-  background: #050505;
-}
-.laps td {
-  border-top: 1px solid #161616;
-  color: #d4d4d4;
-}
-.laps tbody tr:hover {
-  background: #111111;
-}
 .race-metrics,
 .coach-bars,
 .coach .coach-steps > div,
 .coach button.coach-rank,
 .duel-screen {
-  background: #000000;
+  background: var(--surface);
+}
+.laps th {
+  background: var(--surface);
+}
+.laps td {
+  border-top: 1px solid #151517;
+  color: #d4d4d8;
+}
+.laps tbody tr:hover {
+  background: #141416;
 }
 .history-scroll thead {
-  background: #050505;
+  background: var(--surface);
 }

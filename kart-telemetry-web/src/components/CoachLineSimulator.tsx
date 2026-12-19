@@ -157,8 +157,8 @@ function renderSimulatorFrame(
   timeSec: number,
 ) {
   const scaleUi = w / 960;
-  // Pure Black Background
-  ctx.fillStyle = '#000000';
+  // Matte near-black background matching panels
+  ctx.fillStyle = '#0b0b0c';
   ctx.fillRect(0, 0, w, h);
 
   // Subtle architectural grid

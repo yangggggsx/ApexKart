@@ -25,7 +25,7 @@ export const GGDiagram: React.FC<GGDiagramProps> = ({ alignedPoints, activeS }) 
     ctx.scale(dpr, dpr);
     const style = getComputedStyle(canvas);
 
-    ctx.fillStyle = '#000000';
+    ctx.fillStyle = '#0b0b0c';
     ctx.fillRect(0, 0, size, size);
 
     const cx = size / 2;
@@ -104,7 +104,7 @@ export const GGDiagram: React.FC<GGDiagramProps> = ({ alignedPoints, activeS }) 
 
   return (
     <div className="flex flex-col items-center">
-      <canvas ref={canvasRef} className="border border-neutral-800" />
+      <canvas ref={canvasRef} />
     </div>
   );
 };

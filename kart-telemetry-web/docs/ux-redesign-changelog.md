@@ -23,7 +23,8 @@
 | `v10-docs-verify` | `dc5309d` | 第二轮浏览器测试同步、类型与核心单测验证通过及文档更新 |
 | `v11-clean-details` | `3440533` | **第三轮细节降噪**：顶部改为「赛道 · 日期」为主、VBO 文件名为辅；移除波形底部 `90m...903m` 米数刻度；去掉赛道着色模式下拉框；移除「模拟支持度」与 G-G 图/波形区多余小字 |
 | `v12-header-settings-polish` | `834b3ed` | **第四轮顶栏与设置归位**：工作台「赛道走线」更名为「赛道图」；右上角「更换 VBO」改为「上传 VBO」；移除顶栏「导入设置」图标并迁入「个人中心 → 设置」栏 |
-| `v13-pure-black-hard-grid-fonts` | *(最新)* | **第五轮纯黑硬朗视觉大改 + 5 套实时字体试调**：切换纯黑 `#000000` 基调、去灰去圆角浮窗改为 1px 硬朗分块拼接、页面 100% 顶边铺满、放大拉宽顶部圈速概览条、内置 5 套赛用字体实时切换 |
+| `v13-pure-black-hard-grid-fonts` | `d77b980` | **第五轮纯黑硬朗视觉大改 + 5 套实时字体试调**：切换纯黑 `#000000` 基调、去灰去圆角浮窗改为 1px 硬朗分块拼接、页面 100% 顶边铺满、放大拉宽顶部圈速概览条、内置 5 套赛用字体实时切换 |
+| `v14-sf-matte-gaps` | *(最新)* | **第六轮定稿苹果原生字体 + 黑色间隙分块 + 精简场次切换**：锁定苹果原生 SF Pro / 苹方 / SF Mono 字体并移除字体选择器；将历史场次切换整合到场次名旁的 VBO 文件下拉栏并删除「选择 VBO 文件」；去除刺眼分割白线，改用纯黑底 `#000000` + `5px` 黑色间隙分隔深黑 `#0b0b0c` 无边框色块 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 
@@ -173,6 +174,15 @@ git reset --hard v3-video-studio-calibration
   - **字体 C**：`Barlow` + `Barlow Condensed` + `JetBrains Mono`（F1 窄体计时风）
   - **字体 D**：`DM Sans` + `Roboto Mono`（现代稳重）
   - **字体 E**：苹果原生 `SF Pro` + `SF Mono` + 苹方
+
+### 7. 第六轮定稿：苹果原生字体 + 无白线黑色间隙分块 + 整合场次下拉（`v14`）
+- **修改文件**：`index.html`、`src/workstation.css`、`src/index.css`、`src/App.tsx`、`src/history/History.tsx`、`src/components/TelemetryCharts.tsx`、`src/components/GGDiagram.tsx`、`src/components/CoachLineSimulator.tsx`
+- **锁定苹果原生字体**：全站定稿为 `-apple-system / SF Pro / 苹方 / SF Mono`，移除外部 Google Fonts 加载以及所有临时字体切换下拉栏。
+- **场次栏极简整合**：
+  - 将「切换历史场次」直接整合到左侧场次名称（如 `汉江湾 · 2026-05-05` 或 `示例场次`）旁边的 VBO 文件名下拉栏内，点击即可直接切换已保存场次；
+  - 删除右侧冗余的「选择 VBO 文件」按钮与重复下拉框。
+- **去白线、改用极小黑色间隙分块**：
+  - 彻底移除区块间的亮色/灰色 `1px` 分割线，采用纯黑底 `#000000` 上以 **`5px` 黑色微间隙** 分隔深邃哑光黑（`#0b0b0c`）无边框硬朗色块；Canvas 图表同步至 `#0b0b0c` 融为一体。
 
 ---
 

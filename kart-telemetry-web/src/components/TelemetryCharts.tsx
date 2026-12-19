@@ -99,7 +99,7 @@ export function TelemetryCharts({
         ctx.fillRect(sx - len - 15, mid - 1, 10, 2);
         sx -= len + 30;
       }
-      ctx.fillStyle = '#000000';
+      ctx.fillStyle = '#0b0b0c';
       ctx.fillRect(left, y0, width, y1 - y0);
       for (const c of corners) {
         const from = x(Math.max(start, c.entryS)),
