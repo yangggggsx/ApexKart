@@ -6,6 +6,7 @@ import { currentLapAt, videoLaps } from '../src/telemetry/videoTimeline';
 import { parseVbo } from '../src/telemetry/vboParser';
 import { processSessionPhysics } from '../src/telemetry/physics';
 import { splitLaps } from '../src/telemetry/lapEngine';
+import { availableAccelG, availableBrakeG } from '../src/telemetry/vehicleDynamics';
 import { SIM_LAP_NUMBER } from '../src/telemetry/types';
 import { run, sample, csv, circle, scale } from './helpers';
 
@@ -182,4 +183,25 @@ it('supports selecting the simulated physics-limit lap as benchmark or target', 
     asTarget.physicsLimitLapTime - asTarget.laps[2].lapTime,
     5,
   );
+});
+
+it('identifies a physically monotonic vehicle dynamics model with strict friction-ellipse coupling', () => {
+  const vm = base.vehicleModel;
+  expect(vm.steadyLatGripG).toBeGreaterThan(0.6);
+  expect(vm.pureBrakeLimitG).toBeGreaterThan(0.4);
+  expect(vm.brakeEllipseExp).toBeGreaterThanOrEqual(1.35);
+  expect(vm.brakeEllipseExp).toBeLessThanOrEqual(2.15);
+  expect(vm.effectivePowerWPerKg).toBeGreaterThan(15);
+  expect(vm.accelCurve.length).toBeGreaterThanOrEqual(3);
+  // Acceleration curve must be monotonically non-increasing with speed
+  for (let i = 1; i < vm.accelCurve.length; i++) {
+    expect(vm.accelCurve[i].maxLongG).toBeLessThanOrEqual(vm.accelCurve[i - 1].maxLongG + 1e-6);
+  }
+  // Friction ellipse: as lateral load rises from 0% to 98%, available braking & traction must drop sharply
+  const pureBrake = availableBrakeG(vm, 55, 0).brakeG;
+  const trailBrake = availableBrakeG(vm, 55, vm.highSpeedLatGripG * 0.95).brakeG;
+  expect(trailBrake).toBeLessThan(pureBrake * 0.5);
+  const pureAccel = availableAccelG(vm, 55, 0).accelG;
+  const cornerAccel = availableAccelG(vm, 55, vm.highSpeedLatGripG * 0.95).accelG;
+  expect(cornerAccel).toBeLessThan(pureAccel * 0.5);
 });
