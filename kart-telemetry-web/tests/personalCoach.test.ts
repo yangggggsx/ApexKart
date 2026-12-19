@@ -9,6 +9,10 @@ import {
   speedModel,
   trainingSteps,
 } from '../src/telemetry/personalCoach';
+import {
+  buildCornerLineAnalysis,
+  diagnoseLineComparison,
+} from '../src/telemetry/cornerLineModel';
 import { run, sample } from './helpers';
 
 const s = run(),
@@ -183,5 +187,38 @@ describe('leave-one-out learning and retest isolation', () => {
     expect(metric(runs[0], 'exit')).toBe(runs[0].finish);
     expect(metric(runs[0], 'steady')).toBe(runs[0].seconds);
     expect(quantile([10, 2, 4, 1], 0.5)).toBe(3);
+  });
+  it('projects real multi-lap corner lines, builds an outside-inside-outside AI line, and diagnoses phases', () => {
+    const corner = s.corners[0];
+    const analysis = buildCornerLineAnalysis(s, corner, 8);
+    expect(analysis).not.toBeNull();
+    const a = analysis!;
+    expect(a.realLaps.length).toBeGreaterThanOrEqual(3);
+    // Real laps must be ranked fastest -> slowest
+    for (let i = 1; i < a.realLaps.length; i++) {
+      expect(a.realLaps[i].durationSec).toBeGreaterThanOrEqual(a.realLaps[i - 1].durationSec);
+    }
+    // Every real lap must remain inside the reconstructed track corridor
+    for (const lap of a.realLaps) {
+      for (let i = 0; i < a.spine.length; i++) {
+        const sp = a.spine[i];
+        const off = lap.points[i].offsetM;
+        expect(off).toBeGreaterThanOrEqual(sp.rightEdgeOff - 0.1);
+        expect(off).toBeLessThanOrEqual(sp.leftEdgeOff + 0.1);
+      }
+    }
+    // True geometric AI line must hug inside at apex more than at entry/exit (outside-inside-outside)
+    const aiPts = a.aiLine.points;
+    const entryInside = aiPts[0].insideM - a.spine[0].corridorCenterOff * a.insideSign;
+    const apexInside = aiPts[a.apexIdx].insideM - a.spine[a.apexIdx].corridorCenterOff * a.insideSign;
+    const exitInside =
+      aiPts[aiPts.length - 1].insideM - a.spine[a.spine.length - 1].corridorCenterOff * a.insideSign;
+    expect(apexInside).toBeGreaterThan(entryInside + 0.5);
+    expect(apexInside).toBeGreaterThan(exitInside + 0.5);
+
+    const diag = diagnoseLineComparison(a, a.aiLine, a.realLaps[a.realLaps.length - 1], true);
+    expect(diag.apex.refRadiusM).toBeGreaterThan(3);
+    expect(diag.apex.targetRadiusM).toBeGreaterThan(3);
+    expect(diag.summaryAction.length).toBeGreaterThan(5);
   });
 });
