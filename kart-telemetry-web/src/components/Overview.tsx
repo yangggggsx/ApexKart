@@ -18,7 +18,6 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
   const pb = s.laps.find((l) => l.lapNumber === s.bestLapNumber) ?? ref;
   const gap = +(target.lapTime - ref.lapTime).toFixed(3);
   const gaps = comparisonGaps(s);
-  const pbToModel = Math.max(0, pb.lapTime - s.physicsLimitLapTime);
   const targetToModel = Math.max(0, gaps.modelGap);
 
   const topCorners = [...s.corners]
@@ -36,11 +35,10 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
 
   return (
     <section className="overview-v2" aria-label="圈速与提速目标概览">
-      {/* Primary Hero: Physics Simulated Limit & Gain Potential */}
       <div className="overview-hero">
         <div className="hero-badge">
           <Sparkles size={13} />
-          <span>物理模拟极限 · 核心提速目标</span>
+          <span>模拟圈速</span>
         </div>
         <div className="hero-main">
           <div className="hero-time">
@@ -48,24 +46,21 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
               {s.physicsLimitLapTime.toFixed(3)}
               <small> s</small>
             </strong>
-            <span className="hero-sub">模拟圈速</span>
           </div>
           <div className="hero-potential">
-            <span className="hero-potential-label">当前可追空间</span>
+            <span className="hero-potential-label">提升空间</span>
             <b className={targetToModel > 0.05 ? 'text-amber-300' : 'text-emerald-300'}>
               {targetToModel > 0.005 ? `-${targetToModel.toFixed(2)} s` : '已近极限'}
             </b>
-            <small>分析圈与模拟差 {gaps.modelGap.toFixed(2)}s · PB 差 {pbToModel.toFixed(2)}s</small>
           </div>
         </div>
-        {/* Visual ladder bar: Sim Limit -> Theoretical -> PB -> Target */}
         <div className="hero-ladder" aria-label="圈速进阶阶梯">
           <div className="ladder-track">
             <div className="ladder-fill" style={{ width: `${pct(target.lapTime)}%` }} />
             <span
               className="ladder-pin pin-theo"
               style={{ left: `${pct(s.theoreticalBestLapTime)}%` }}
-              title={`分段拼接最优 ${s.theoreticalBestLapTime.toFixed(3)}s`}
+              title={`拼接最优 ${s.theoreticalBestLapTime.toFixed(3)}s`}
             />
             <span
               className="ladder-pin pin-pb"
@@ -75,15 +70,11 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
           </div>
           <div className="ladder-labels">
             <span className="text-emerald-400">极限 {s.physicsLimitLapTime.toFixed(3)}s</span>
-            <span className="text-sky-300">
-              拼接最优 {s.theoreticalBestLapTime.toFixed(3)}s
-              <em className="not-italic text-slate-500"> (本场 PB 与拼接差 {gaps.pbGap.toFixed(2)}s)</em>
-            </span>
+            <span className="text-sky-300">拼接最优 {s.theoreticalBestLapTime.toFixed(3)}s</span>
           </div>
         </div>
       </div>
 
-      {/* Right side: Actual laps comparison + Top 3 gain turns */}
       <div className="overview-side">
         <div className="overview-laps">
           <div className="lap-pill sky">
@@ -92,7 +83,6 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
               {ref.lapTime.toFixed(3)}
               <small> s</small>
             </strong>
-            <span>极速 {ref.maxSpeedKmh.toFixed(1)} km/h</span>
           </div>
           <div className="lap-pill amber">
             <h2>分析圈 ({lapLabel(target.lapNumber)})</h2>
@@ -100,16 +90,14 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
               {target.lapTime.toFixed(3)}
               <small> s</small>
             </strong>
-            <span>均速 {target.avgSpeedKmh.toFixed(1)} km/h</span>
           </div>
           <div className="lap-pill diff">
-            <h2>本组圈速差</h2>
+            <h2>Delta</h2>
             <strong className={gap > 0 ? 'rose' : gap < 0 ? 'mint' : 'neutral'}>
               {gap > 0 ? '+' : ''}
               {gap.toFixed(3)}
               <small> s</small>
             </strong>
-            <span>{gap > 0.005 ? '分析圈偏慢' : gap < -0.005 ? '分析圈更快' : '持平'}</span>
           </div>
         </div>
 

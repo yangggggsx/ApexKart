@@ -40,7 +40,7 @@ it('mounts directly on workbench, switches reference, opens AI coach and profile
     expect(el.textContent).toContain('模拟圈速');
     await act(async () => el.querySelectorAll('tbody tr')[1].querySelector('button')!.click());
     expect(el.textContent).toContain('基准圈 (L2)');
-    expect(el.textContent).toContain('本场 PB 与拼接差 0.10s');
+    expect(el.textContent).toContain('Delta');
     await clickText('AI 赛车教练');
     expect(el.textContent).toContain('AI 走线对比演示');
     await clickText('个人中心');
