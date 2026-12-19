@@ -5,9 +5,11 @@ import { Crosshair, Film, Pause, Play, Scissors, Sparkles, Upload } from 'lucide
 import { videoLaps, currentLapAt } from '../telemetry/videoTimeline';
 import { sampleAtSessionTime } from '../telemetry/analyzeSession';
 import { AlignedPoint, LapData, ProcessedSample, SessionAnalytics } from '../telemetry/types';
+import type { Recordings } from './VideoCalibration';
 
 interface VideoSyncPanelProps {
   analytics: SessionAnalytics;
+  files?: Recordings;
   onSyncS: (s: number | null) => void;
 }
 
@@ -196,32 +198,50 @@ function drawHudOverlay(
   ctx.restore();
 }
 
-export const VideoSyncPanel: React.FC<VideoSyncPanelProps> = ({ analytics, onSyncS }) => {
+export const VideoSyncPanel: React.FC<VideoSyncPanelProps> = ({ analytics, files, onSyncS }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hudCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [videoFile, setVideoFile] = useState<File>();
+  const sharedClip = files?.ref.clip;
+  const [localUrl, setLocalUrl] = useState<string | null>(null);
+  const [localFile, setLocalFile] = useState<File>();
   useEffect(
     () => () => {
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
+      if (localUrl) URL.revokeObjectURL(localUrl);
     },
-    [videoUrl],
+    [localUrl],
   );
+  const videoUrl = sharedClip?.url ?? localUrl;
+  const videoFile = sharedClip?.file ?? localFile;
+
   const [videoDuration, setVideoDuration] = useState<number>(0);
   const [currentVideoTime, setCurrentVideoTime] = useState<number>(0);
+  const [fineCenter, setFineCenter] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState(false);
 
-  // sessionTime = videoTime + syncOffsetSec
-  const [syncOffsetSec, setSyncOffsetSec] = useState<number>(0);
+  // sessionTime = videoTime + syncOffsetSec (auto-sync with calibrated dual clock when present)
+  const calibratedOffset = sharedClip?.clock
+    ? Number((-sharedClip.clock.offset / (sharedClip.clock.scale || 1)).toFixed(3))
+    : 0;
+  const [syncOffsetSec, setSyncOffsetSec] = useState<number>(calibratedOffset);
+  useEffect(() => {
+    if (sharedClip?.clock) {
+      setSyncOffsetSec(
+        Number((-sharedClip.clock.offset / (sharedClip.clock.scale || 1)).toFixed(3)),
+      );
+    }
+  }, [sharedClip?.clock]);
+
   const [showHud, setShowHud] = useState<boolean>(true);
-  const [lockLapNum, setLockLapNum] = useState<number>(analytics.targetLapNumber);
+  const validLaps = videoLaps(analytics.laps);
+  const firstLapNum = validLaps[0]?.lapNumber ?? analytics.targetLapNumber;
+  const [lockLapNum, setLockLapNum] = useState<number>(firstLapNum);
 
   // Clipping state
   const [clipInSec, setClipInSec] = useState<number>(0);
   const [clipOutSec, setClipOutSec] = useState<number>(15);
   useEffect(() => {
-    setLockLapNum(analytics.targetLapNumber);
-  }, [analytics.targetLapNumber]);
+    setLockLapNum(firstLapNum);
+  }, [firstLapNum]);
 
   const findLapAndAligned = useCallback(
     (sessionTime: number) => {
@@ -341,11 +361,29 @@ export const VideoSyncPanel: React.FC<VideoSyncPanelProps> = ({ analytics, onSyn
     setClipInSec(0);
     setVideoDuration(0);
     setCurrentVideoTime(0);
+    setFineCenter(0);
     const url = URL.createObjectURL(file);
-    setVideoUrl(url);
-    setVideoFile(file);
+    if (files) {
+      files.ref.set({ file, url, name: file.name });
+    } else {
+      setLocalUrl(url);
+      setLocalFile(file);
+    }
     setSyncOffsetSec(0);
     setIsPlaying(false);
+  };
+
+  const seekVideo = (targetTime: number, recenter = false) => {
+    const v = videoRef.current;
+    if (!v || !Number.isFinite(targetTime)) return;
+    v.pause();
+    const clamped = Math.max(0, Math.min(videoDuration || v.duration || 0, targetTime));
+    v.currentTime = clamped;
+    setCurrentVideoTime(clamped);
+    renderHudFrame(clamped);
+    if (recenter || Math.abs(clamped - fineCenter) > 4.8) {
+      setFineCenter(clamped);
+    }
   };
 
   const nudgeOffset = (deltaSec: number) => {
@@ -446,33 +484,110 @@ export const VideoSyncPanel: React.FC<VideoSyncPanelProps> = ({ analytics, onSyn
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs">
-              <div className="flex items-center gap-2 text-slate-300">
-                <button
-                  onClick={() => {
-                    const v = videoRef.current;
-                    if (!v) return;
-                    if (v.paused) v.play();
-                    else v.pause();
-                  }}
-                  className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-slate-100 hover:bg-slate-700"
-                >
-                  {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  {isPlaying ? '暂停' : '播放'}
-                </button>
-                <span className="font-mono text-slate-400">
-                  {videoFile?.name} · {currentVideoTime.toFixed(2)}s / {videoDuration.toFixed(2)}s
-                </span>
+            <div className="scrubber-box space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    onClick={() => seekVideo(currentVideoTime - 5, true)}
+                    className="rounded bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                  >
+                    −5s
+                  </button>
+                  <button
+                    onClick={() => seekVideo(currentVideoTime - 1, true)}
+                    className="rounded bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                  >
+                    −1s
+                  </button>
+                  <button
+                    onClick={() => seekVideo(currentVideoTime - 0.1)}
+                    className="rounded bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                  >
+                    −0.1s
+                  </button>
+                  <button
+                    onClick={() => seekVideo(currentVideoTime - 1 / (files?.fps || 60))}
+                    className="rounded bg-slate-800 px-2 py-1 text-amber-300 hover:bg-slate-700"
+                  >
+                    −1帧
+                  </button>
+                  <button
+                    onClick={() => {
+                      const v = videoRef.current;
+                      if (!v) return;
+                      if (v.paused) void v.play();
+                      else {
+                        v.pause();
+                        setFineCenter(v.currentTime);
+                      }
+                    }}
+                    className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    {isPlaying ? '暂停' : '播放'}
+                  </button>
+                  <button
+                    onClick={() => seekVideo(currentVideoTime + 1 / (files?.fps || 60))}
+                    className="rounded bg-slate-800 px-2 py-1 text-amber-300 hover:bg-slate-700"
+                  >
+                    +1帧
+                  </button>
+                  <button
+                    onClick={() => seekVideo(currentVideoTime + 0.1)}
+                    className="rounded bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                  >
+                    +0.1s
+                  </button>
+                  <button
+                    onClick={() => seekVideo(currentVideoTime + 1, true)}
+                    className="rounded bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                  >
+                    +1s
+                  </button>
+                  <button
+                    onClick={() => seekVideo(currentVideoTime + 5, true)}
+                    className="rounded bg-slate-800 px-2 py-1 text-slate-200 hover:bg-slate-700"
+                  >
+                    +5s
+                  </button>
+                </div>
+                <label className="flex cursor-pointer items-center gap-1.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={showHud}
+                    onChange={(e) => setShowHud(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  显示 HUD 叠加
+                </label>
               </div>
-              <label className="flex cursor-pointer items-center gap-1.5 text-slate-300">
+              <div className="grid gap-1.5">
+                <div className="flex items-center justify-between text-[11px] text-sky-300">
+                  <span>
+                    局部精调滑轨（±5s · 当前 {currentVideoTime.toFixed(3)}s / {videoDuration.toFixed(2)}s）
+                  </span>
+                  <button
+                    type="button"
+                    className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200"
+                    onClick={() => setFineCenter(currentVideoTime)}
+                  >
+                    居中当前帧
+                  </button>
+                </div>
                 <input
-                  type="checkbox"
-                  checked={showHud}
-                  onChange={(e) => setShowHud(e.target.checked)}
-                  className="accent-amber-500"
+                  type="range"
+                  aria-label="单圈视频精调进度"
+                  className="scrubber-range is-fine"
+                  min={Math.max(0, fineCenter - 5)}
+                  max={Math.max(Math.max(0, fineCenter - 5) + 0.1, Math.min(videoDuration || 10, fineCenter + 5))}
+                  step={0.005}
+                  value={Math.max(
+                    Math.max(0, fineCenter - 5),
+                    Math.min(Math.min(videoDuration || 10, fineCenter + 5), currentVideoTime),
+                  )}
+                  onChange={(e) => seekVideo(+e.target.value, false)}
                 />
-                显示遥测 HUD 仪表叠加
-              </label>
+              </div>
             </div>
           </div>
 

@@ -5,6 +5,7 @@ import { useArchive, type Loaded } from './history/useArchive';
 import { useMemo, useState, useRef } from 'react';
 import {
   Download,
+  Film,
   GitCompare,
   Home,
   Plus,
@@ -17,25 +18,21 @@ import { TelemetryDesk } from './components/TelemetryDesk';
 import { SavedGates } from './components/TrackEditor';
 import { RaceReview } from './components/RaceReview';
 import type { TrackModel } from './telemetry/trackModel';
-import { CoachingPanel } from './components/CoachingPanel';
-import { DistanceComparison } from './components/DistanceComparison';
+import { VideoStudio } from './components/VideoStudio';
 import { useRecordings } from './components/VideoCalibration';
-import { VideoSyncPanel } from './components/VideoSyncPanel';
 
 import { GateRecovery, LogQualityPanel } from './components/LogQuality';
 import { NoValidLapError, runFullAnalysis } from './telemetry/analyzeSession';
 import { generateSampleDragyVbo } from './telemetry/sampleSession';
 import { ParseOptions, VboCoordFormat } from './telemetry/types';
 
-type ActiveTab = 'history' | 'coach' | 'review' | 'telemetry' | 'coaching' | 'video' | 'duel';
+type ActiveTab = 'history' | 'telemetry' | 'review' | 'coach' | 'video';
 
 const tabs = [
   { id: 'telemetry', short: '遥测', label: '遥测工作台' },
-  { id: 'review', short: '分析', label: '专业分析' },
+  { id: 'review', short: '分析', label: '弯道分析' },
   { id: 'coach', short: '教练', label: 'AI 赛车教练' },
-  { id: 'coaching', short: '复盘', label: '弯段复盘' },
-  { id: 'duel', short: '双圈', label: '双圈视频' },
-  { id: 'video', short: '剪辑', label: '视频剪辑' },
+  { id: 'video', short: '视频', label: '视频复盘' },
 ] as const;
 export default function App() {
   const config = useRef<HTMLDialogElement>(null);
@@ -83,7 +80,7 @@ export default function App() {
           (entry ? ' · 含入口前段' : practice.goal === 'exit' ? ' · 含出口后段' : ''),
       });
     }
-    setActiveTab(video ? 'duel' : 'telemetry');
+    setActiveTab(video ? 'video' : 'telemetry');
   };
   const [uploadOpen, setUploadOpen] = useState(false);
   const [region, setRegion] = useState<{ start: number; end: number; name: string }>();
@@ -93,13 +90,11 @@ export default function App() {
       ? 'telemetry'
       : window.location.hash === '#coach'
         ? 'coach'
-        : window.location.hash === '#duel'
-          ? 'duel'
+        : window.location.hash === '#duel' || window.location.hash === '#video'
+          ? 'video'
           : window.location.hash === '#review'
             ? 'review'
-            : window.location.hash === '#video'
-              ? 'video'
-              : 'history',
+            : 'history',
   );
   const [activeS, setActiveS] = useState<number | null>(null);
   const [focusedCornerId, setFocusedCornerId] = useState<string | null>(null);
@@ -294,10 +289,10 @@ export default function App() {
                 <button
                   key={id}
                   data-short={short}
-                  aria-label={id === 'video' ? 'Osmo Nano 视频对齐与剪辑' : label}
+                  aria-label={label}
                   aria-current={activeTab === id ? 'page' : undefined}
                   onClick={() => {
-                    if (id === 'duel') setRegion(undefined);
+                    if (id === 'video') setRegion(undefined);
                     setActiveTab(id);
                   }}
                 >
@@ -430,6 +425,16 @@ export default function App() {
               </div>
             )}
             <div className="session-tools">
+              {files.ref.clip && activeTab !== 'video' && (
+                <button
+                  className="ghost"
+                  onClick={() => setActiveTab('video')}
+                  title="打开视频对齐与对比"
+                >
+                  <Film size={15} className="text-amber-400" />
+                  <span>{files.ref.clip.clock ? '查看视频' : '校准录像'}</span>
+                </button>
+              )}
               {analytics && <LogQualityPanel session={analytics} />}
               {externalRefFile ? (
                 <button
@@ -551,13 +556,14 @@ export default function App() {
                 inspect={inspectPractice}
               />
             )}
-            {activeTab === 'duel' && (
-              <DistanceComparison
+            {activeTab === 'video' && (
+              <VideoStudio
                 session={analytics}
                 files={files}
                 region={region}
                 onRef={setReferenceLapNumber}
                 onTarget={setTargetLapNumber}
+                onSyncS={setActiveS}
               />
             )}
             {activeTab === 'review' && (
@@ -568,7 +574,7 @@ export default function App() {
                 onTarget={setTargetLapNumber}
                 onCompare={(range) => {
                   setRegion(range);
-                  setActiveTab('duel');
+                  setActiveTab('video');
                 }}
                 apply={applyTrack}
                 onFocus={handleSelectCornerFromCoaching}
@@ -596,22 +602,7 @@ export default function App() {
                 }}
               />
             )}
-            {activeTab === 'coaching' && (
-              <CoachingPanel
-                corners={analytics.corners}
-                insights={analytics.insights}
-                focusedCornerId={focusedCornerId}
-                onSelectCorner={handleSelectCornerFromCoaching}
-              />
-            )}
-
-            {activeTab === 'video' && <VideoSyncPanel analytics={analytics} onSyncS={setActiveS} />}
           </>
-        )}
-        {activeTab !== 'history' && analytics && (
-          <footer>
-            <span>{track ? '模板 · ' + track.name : '本场 PB 距离轴'} · GPS 推算踏板状态</span>
-          </footer>
         )}
       </main>
     </div>
