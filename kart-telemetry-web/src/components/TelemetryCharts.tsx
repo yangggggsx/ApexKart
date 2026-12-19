@@ -60,7 +60,7 @@ export function TelemetryCharts({
         ? (points.find((p) => p.s >= activeS) ?? points.at(-1))
         : null;
     const heading = narrow ? 35 : 38,
-      space = h - 4 * heading - 30,
+      space = h - 4 * heading - 12,
       heights = [0.32, 0.22, 0.23, 0.23];
     const ticks = Math.max(3, Math.min(10, Math.floor(width / 74)));
     let top = 0;
@@ -303,13 +303,6 @@ export function TelemetryCharts({
     forces.line((p) => p.targetLatG, violet, 1.6);
     forces.line((p) => p.targetLongG, '#ffb45a', 1.6);
     forces.finish((p) => p.targetLatG, violet);
-    ctx.textAlign = 'center';
-    ctx.font = '500 ' + (narrow ? 10 : 11.5) + 'px ' + numbers;
-    ctx.fillStyle = '#9ea9b9';
-    for (let k = 0; k <= ticks; k++) {
-      const v = start + ((end - start) * k) / ticks;
-      ctx.fillText(Math.round(v) + 'm', x(v), h - 13);
-    }
   }, [
     w,
     h,

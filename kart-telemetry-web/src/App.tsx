@@ -215,6 +215,25 @@ export default function App() {
       note,
     );
   };
+  const currentCourseName = useMemo(() => {
+    const raw =
+      library.data.courses.find((c) => c.id === library.current?.trackId)?.model.name ??
+      track?.name ??
+      '';
+    if (!raw || raw === '本场赛道' || /^赛道\s+\d+\s*m\s*·\s*[a-f0-9]+$/i.test(raw)) return '';
+    return raw;
+  }, [library.data.courses, library.current?.trackId, track?.name]);
+  const primaryTitle =
+    currentCourseName && library.current?.day
+      ? `${currentCourseName} · ${library.current.day}`
+      : library.current?.day
+        ? library.current.day
+        : currentCourseName
+          ? currentCourseName
+          : fileText === sampleVbo
+            ? '示例场次'
+            : fileName;
+  const showSubFileName = primaryTitle !== fileName;
   const savedEntries = useMemo(
     () => library.data.entries.slice().sort(chronological).reverse(),
     [library.data.entries],
@@ -408,8 +427,14 @@ export default function App() {
         {activeTab !== 'history' && (
           <div className="session-row">
             <div className="log-name">
-              <strong title={fileName}>{fileName}</strong>
-              {fileText === sampleVbo && <small>示例</small>}
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <strong title={primaryTitle}>{primaryTitle}</strong>
+                {showSubFileName && (
+                  <span className="max-w-[260px] truncate text-xs text-slate-500" title={fileName}>
+                    {fileName}
+                  </span>
+                )}
+              </div>
             </div>
             <div className="session-tools">
               <button
@@ -479,15 +504,9 @@ export default function App() {
             onUpload={() => setUploadOpen(true)}
           />
         ) : null}
-        {activeTab !== 'history' && library.message && (
+        {activeTab !== 'history' && (library.busy || library.canUpdate) && (
           <div className="duel-row text-xs text-slate-400" role="status">
             {library.message}
-            {library.current && (
-              <span>
-                {library.current.day} ·{' '}
-                {library.data.courses.find((c) => c.id === library.current?.trackId)?.model.name}
-              </span>
-            )}
             {library.canUpdate && (
               <button className="underline text-amber-300" onClick={library.archive}>
                 按当前设置保存本场
