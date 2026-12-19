@@ -597,18 +597,20 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   leftLat.sort((a, b) => a - b);
   rightLat.sort((a, b) => a - b);
 
-  // Use P97 outer hull of 0.3s sustained cornering so slow/warm-up laps don't underestimate true vehicle capability
-  const rawSteadyLat = allLat.length >= 12 ? percentile(allLat, 0.97) : 1.05;
+  // Use P99 outer hull of 0.3s sustained cornering: since a kart only spends ~15% of cornering samples
+  // at true apex peak grip (the rest are entry/exit ramps), P99 captures true sustained apex capability
+  // without slow-lap or ramp dilution while still rejecting single-sample GPS spikes.
+  const rawSteadyLat = allLat.length >= 12 ? percentile(allLat, 0.99) : 1.05;
   const steadyLatGripG = clamp(rawSteadyLat, 0.65, 2.8);
 
-  const rawLowLat = lowLat.length >= 10 ? percentile(lowLat, 0.97) : steadyLatGripG * 0.95;
-  const rawHighLat = highLat.length >= 10 ? percentile(highLat, 0.97) : steadyLatGripG;
+  const rawLowLat = lowLat.length >= 10 ? percentile(lowLat, 0.99) : steadyLatGripG * 0.95;
+  const rawHighLat = highLat.length >= 10 ? percentile(highLat, 0.99) : steadyLatGripG;
   const lowSpeedLatGripG = clamp(rawLowLat, 0.6, Math.min(2.8, rawHighLat * 1.08));
   const highSpeedLatGripG = clamp(rawHighLat, 0.65, 2.8);
-  const leftLatGripG = leftLat.length >= 8 ? clamp(percentile(leftLat, 0.97), 0.6, 2.8) : steadyLatGripG;
-  const rightLatGripG = rightLat.length >= 8 ? clamp(percentile(rightLat, 0.97), 0.6, 2.8) : steadyLatGripG;
+  const leftLatGripG = leftLat.length >= 8 ? clamp(percentile(leftLat, 0.99), 0.6, 2.8) : steadyLatGripG;
+  const rightLatGripG = rightLat.length >= 8 ? clamp(percentile(rightLat, 0.99), 0.6, 2.8) : steadyLatGripG;
 
-  // 2. Straight-line pure braking outer hull (samples.longG is already SG5-filtered; light 0.2s window prevents blunting real braking peaks)
+  // 2. Straight-line pure braking outer hull (samples.longG is already SG5-filtered; 0.2s P99 avoids light-brake dilution)
   const brakeLongG = rollingSustainedMean(samples, (s) => s.longG, 0.2);
   const pureBrakes: number[] = [];
   for (let i = 0; i < samples.length; i++) {
@@ -624,7 +626,7 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     }
   }
   pureBrakes.sort((a, b) => a - b);
-  const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.98) : 0.7;
+  const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.99) : 0.7;
   const pureBrakeLimitG = clamp(rawBrake, 0.45, 2.5);
 
   // 3. Unbiased straight-line full-throttle acceleration via 0.7s OLS velocity slope (|latG| < 0.25)
@@ -673,9 +675,9 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     const midV = sMin + bucketSize * 0.5;
     binCounts.set(midV, vals.length);
     if (vals.length >= 4) {
-      // P88 of clean 0.7s OLS straight-line pulls rejects traffic/lift laps while matching true
-      // PB full-throttle acceleration 1:1 with zero GPS differentiation spike inflation.
-      const obsG = clamp(percentile(vals, 0.88), 0, 1.2);
+      // P92 of clean 0.7s OLS straight-line pulls (noise <0.006g) matches PB's true full-throttle
+      // straight acceleration without slow-lap dilution or single-sample GPS spike inflation.
+      const obsG = clamp(percentile(vals, 0.92), 0, 1.2);
       fitBins.push({ vMs: midV / 3.6, aMs2: obsG * G_ACCEL, count: vals.length });
     }
   }
@@ -852,11 +854,11 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   accelJerks.sort((a, b) => a - b);
   latJerks.sort((a, b) => a - b);
   const brakeJerkLimitGps =
-    brakeJerks.length >= 10 ? clamp(percentile(brakeJerks, 0.96), 3.5, 10.0) : 5.5;
+    brakeJerks.length >= 10 ? clamp(percentile(brakeJerks, 0.97), 3.8, 10.5) : 5.8;
   const accelJerkLimitGps =
-    accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.96), 2.5, 7.5) : 4.0;
+    accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.97), 2.8, 8.0) : 4.2;
   const lateralJerkLimitGps =
-    latJerks.length >= 10 ? clamp(percentile(latJerks, 0.95), 3.5, 8.0) : 5.2;
+    latJerks.length >= 10 ? clamp(percentile(latJerks, 0.97), 4.2, 9.5) : 5.8;
 
   // 6. Unbiased system identification of post-braking engine/centrifugal-clutch pickup time constant (tau_pickup)
   // Measure from the point on corner exit where lateral load begins unwinding (|latG| < 0.72 * latMax)
@@ -913,9 +915,9 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     }
   }
   pickupTaus.sort((a, b) => a - b);
-  // P25 captures the fastest clean exits (mechanical flywheel/clutch limit, not late-throttle mistakes)
+  // P20 captures the cleanest mechanical exits (flywheel/clutch physical floor, not late-throttle mistakes)
   const powerPickupLagSec =
-    pickupTaus.length >= 3 ? clamp(percentile(pickupTaus, 0.25), 0.06, 0.36) : 0.22;
+    pickupTaus.length >= 3 ? clamp(percentile(pickupTaus, 0.2), 0.06, 0.34) : 0.2;
 
   // Check `brakeDriveFloor` in `solveUnifiedKartDynamics` - no change needed here; keep scrub unbiased
   const scrubEstimates: number[] = [];
@@ -940,9 +942,9 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     }
   }
   scrubEstimates.sort((a, b) => a - b);
-  // Physical Pacejka tire slip-angle + solid-axle cornering drag at 100% lateral load (~0.045-0.12g, calibrated per session)
+  // P25 captures cleanest high-latG corner exits (true physical tire slip-angle + solid-axle drag, not sliding mistakes)
   const cornerScrubCoeff =
-    scrubEstimates.length >= 8 ? clamp(percentile(scrubEstimates, 0.35), 0.045, 0.12) : 0.075;
+    scrubEstimates.length >= 8 ? clamp(percentile(scrubEstimates, 0.25), 0.04, 0.1) : 0.065;
 
   return {
     lowSpeedLatGripG,
@@ -970,7 +972,7 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
       steadyBrakeSamples: pureBrakes.length,
       steadyAccelSamples,
     },
-    gripSource: allLat.length < 12 ? '默认值' : '0.3s 外包络 P97',
-    brakeSource: pureBrakes.length < 6 ? '默认值' : '0.3s 外包络 P97',
+    gripSource: allLat.length < 12 ? '默认值' : '0.3s 外包络 P99',
+    brakeSource: pureBrakes.length < 6 ? '默认值' : '0.2s 外包络 P99',
   };
 }

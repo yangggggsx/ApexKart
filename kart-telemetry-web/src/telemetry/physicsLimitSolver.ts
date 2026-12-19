@@ -171,12 +171,12 @@ export function solvePhysicsLimitLap(params: {
       }
       vLat = vEst;
     }
-    // Lateral weight-transfer cap: |d(ay)/dt| ≈ v^3 * |dk/ds| <= effLatJerk * g
-    // In a true S-bend/chicane direction reversal (+k <-> -k), rigid-chassis un-jacking & re-jacking
-    // limits sustained lateral load transfer to ~72% of single-direction turn-in rate.
-    const effLatJerk = isReversal[i] ? model.lateralJerkLimitGps * 0.78 : model.lateralJerkLimitGps;
+    // Lateral weight-transfer cap applies on true S-bend/chicane direction reversals (+k <-> -k),
+    // where ax ~ 0 and k crosses zero (on single-direction braking turn-ins, 2*v*ax*k < 0 offsets v^3*dk/ds).
     const vTransfer =
-      dKds[i] > 0.002 ? Math.cbrt((effLatJerk * G_ACCEL) / dKds[i]) : vCeilingMs;
+      isReversal[i] && dKds[i] > 0.003
+        ? Math.cbrt((model.lateralJerkLimitGps * 0.85 * G_ACCEL) / dKds[i])
+        : vCeilingMs;
     const pbObservedV = alignedPoints[i].trackSpeedKmh / 3.6;
     vCapMs[i] = Math.min(vCeilingMs, Math.max(Math.min(vLat, vTransfer), pbObservedV));
   }

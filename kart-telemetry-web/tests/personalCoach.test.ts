@@ -330,6 +330,10 @@ describe('leave-one-out learning and retest isolation', () => {
     // Workbench simulated limit lap & AI coach full-lap line are 100% unified (same trajectory + same ODE)
     expect(s.physicsLimitLapTime).toBeCloseTo(fl.lapTimeSec, 6);
     expect(s.simulatedLap.lapTime).toBeCloseTo(fl.lapTimeSec, 6);
+    // Per-corner physical feasibility: simulated limit apex speed must not fall materially below proven PB apex speed
+    for (const c of s.corners) {
+      expect(c.idealMinSpeedKmh).toBeGreaterThanOrEqual(c.refMinSpeedKmh - 1.0);
+    }
     // Closed-loop continuity: start and end lateral offsets & positions must connect seamlessly
     const first = fl.points[0];
     const last = fl.points[fl.points.length - 1];

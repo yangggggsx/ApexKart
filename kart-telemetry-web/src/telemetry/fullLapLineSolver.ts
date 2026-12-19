@@ -489,14 +489,81 @@ export function solveFullLapOptimalLineCore(params: {
   const curSpan = clamp(Math.round(4.0 / Math.max(0.25, avgDs)), 2, 12);
   const wtSpan = clamp(Math.round(2.5 / Math.max(0.25, avgDs)), 2, 8);
 
-  // Local asphalt grip observed on PB (lightly 3-point smoothed) so naturally high-grip/banked corners
-  // are never artificially capped below what this exact kart already physically proved there.
-  const localPbLatG = new Array<number>(n);
+  // Local asphalt/camber grip proven across ALL valid flying laps of this session at each dense station
+  // (using light 3-point smoothed lateral G so high-grip/banked corners are never artificially capped below
+  // what this exact kart already physically proved there on ANY valid lap, not just PB!).
+  // Build PB baseline coordinates & exact discrete chord curvature FIRST so local proven asphalt grip is
+  // 100% estimator-consistent with solveProfileOnPath (eliminates chord-vs-SG5 curvature mismatch slowdowns!).
+  const pbPathCoords = spine.map((sp) => ({ s: sp.s, x: sp.x, y: sp.y, off: 0 }));
+  const rawPbK = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    const a = pbPathCoords[wrap(i - curSpan, n)];
+    const b = pbPathCoords[i];
+    const cPt = pbPathCoords[wrap(i + curSpan, n)];
+    rawPbK[i] = discreteCurvature(a.x, a.y, b.x, b.y, cPt.x, cPt.y);
+  }
+  const pbSignedK = smoothCyclic(rawPbK, clamp(Math.round(1.0 / Math.max(0.25, avgDs)), 1, 3), 1);
+
+  // Measure per-station proven asphalt grip & proven speed across ALL valid flying laps of this session
+  const localProvenLatG = new Array<number>(n);
+  const localProvenSpeedMs = new Array<number>(n);
   for (let i = 0; i < n; i++) {
     const a = Math.abs(aligned[wrap(i - 1, n)].trackLatG);
     const b = Math.abs(aligned[i].trackLatG);
     const cVal = Math.abs(aligned[wrap(i + 1, n)].trackLatG);
-    localPbLatG[i] = 0.25 * a + 0.5 * b + 0.25 * cVal;
+    localProvenLatG[i] = 0.25 * a + 0.5 * b + 0.25 * cVal;
+
+    const va = aligned[wrap(i - 1, n)].trackSpeedKmh / 3.6;
+    const vb = aligned[i].trackSpeedKmh / 3.6;
+    const vc = aligned[wrap(i + 1, n)].trackSpeedKmh / 3.6;
+    localProvenSpeedMs[i] = 0.25 * va + 0.5 * vb + 0.25 * vc;
+  }
+  for (const lap of validLaps) {
+    const pts = lap.samples;
+    if (pts.length < 15) continue;
+    let cursor = 0;
+    for (let i = 0; i < n; i++) {
+      const sp = spine[i];
+      let bestIdx = cursor;
+      let bestD2 = Infinity;
+      const win = i === 0 ? pts.length : 18;
+      for (let step = -4; step <= win; step++) {
+        const idx = wrap(cursor + step, pts.length);
+        const d2 = (pts[idx].x - sp.x) ** 2 + (pts[idx].y - sp.y) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = idx;
+        }
+      }
+      cursor = bestIdx;
+      if (bestD2 <= 36) {
+        const iPrev = wrap(bestIdx - 1, pts.length);
+        const iNext = wrap(bestIdx + 1, pts.length);
+        const gSust = Math.min(
+          2.8,
+          0.25 * Math.abs(pts[iPrev].latG) +
+            0.5 * Math.abs(pts[bestIdx].latG) +
+            0.25 * Math.abs(pts[iNext].latG),
+        );
+        if (gSust > localProvenLatG[i]) localProvenLatG[i] = gSust;
+
+        const vSust =
+          (0.25 * pts[iPrev].speedKmh + 0.5 * pts[bestIdx].speedKmh + 0.25 * pts[iNext].speedKmh) /
+          3.6;
+        if (vSust > localProvenSpeedMs[i]) localProvenSpeedMs[i] = vSust;
+      }
+    }
+  }
+
+  // Estimator-consistent proven lateral grip: ay_proven = v_proven^2 * |k_pb_chord| / g
+  // Mathematically guarantees that on any path inside the GPS envelope with radius >= PB radius,
+  // pure lateral grip speed limit vLat >= v_proven (never artificially slower than your own kart!).
+  for (let i = 0; i < n; i++) {
+    const kPb = Math.abs(pbSignedK[i]);
+    if (kPb >= 0.0035) {
+      const gFromChord = Math.min(2.8, (localProvenSpeedMs[i] * localProvenSpeedMs[i] * kPb) / G_ACCEL);
+      if (gFromChord > localProvenLatG[i]) localProvenLatG[i] = gFromChord;
+    }
   }
 
   const solveProfileOnPath = (
@@ -528,23 +595,28 @@ export function solveFullLapOptimalLineCore(params: {
     }
     const dKds = smoothCyclic(rawDKds, clamp(Math.round(1.2 / Math.max(0.25, avgDs)), 1, 3), 1);
 
-    // Speed ceiling = min(steady-state lateral grip cap, lateral weight-transfer jerk cap)
+    // Speed ceiling = min(steady-state lateral grip cap, S-bend reversal weight-transfer cap)
     const vCapMs = new Array<number>(n);
     for (let i = 0; i < n; i++) {
       const absK = Math.abs(signedK[i]);
       let vLat = topSpeedMs;
       if (absK >= 0.0035) {
-        const initGrip = Math.max(model.steadyLatGripG, localPbLatG[i]);
+        const initGrip = Math.max(model.steadyLatGripG, localProvenLatG[i]);
         let vEst = Math.min(topSpeedMs, Math.sqrt((initGrip * G_ACCEL) / absK));
         for (let it = 0; it < 2; it++) {
-          const gLat = Math.max(lateralGripAtSpeed(model, vEst * 3.6), localPbLatG[i]);
+          const gLat = Math.max(lateralGripAtSpeed(model, vEst * 3.6), localProvenLatG[i]);
           vEst = Math.min(topSpeedMs, Math.max(4.5, Math.sqrt((gLat * G_ACCEL) / absK)));
         }
         vLat = vEst;
       }
-      const effLatJerk = isReversal[i] ? model.lateralJerkLimitGps * 0.78 : model.lateralJerkLimitGps;
-      const vTransfer =
-        dKds[i] > 0.0025 ? Math.cbrt((effLatJerk * G_ACCEL) / dKds[i]) : topSpeedMs;
+      let vTransfer =
+        isReversal[i] && dKds[i] > 0.003
+          ? Math.cbrt((model.lateralJerkLimitGps * 0.85 * G_ACCEL) / dKds[i])
+          : topSpeedMs;
+      // Weight-transfer cap cannot contradict empirical speed this kart already survived through the same reversal
+      if (vTransfer < localProvenSpeedMs[i] && absK <= Math.abs(pbSignedK[i]) * 1.15) {
+        vTransfer = localProvenSpeedMs[i];
+      }
       const baseCap = Math.min(topSpeedMs, vLat, vTransfer);
       const pbFloor = enforcePbFloor ? aligned[i].trackSpeedKmh / 3.6 : 0;
       vCapMs[i] = Math.min(topSpeedMs, Math.max(baseCap, pbFloor));
@@ -564,7 +636,6 @@ export function solveFullLapOptimalLineCore(params: {
   };
 
   // Run EXACT same unified ODE solver on PB's actual path AND on the closed-loop optimal racing line
-  const pbPathCoords = spine.map((sp) => ({ s: sp.s, x: sp.x, y: sp.y, off: 0 }));
   const sameLineRes = solveProfileOnPath(pbPathCoords, true);
   const rawOptRes = solveProfileOnPath(coords, false);
 
