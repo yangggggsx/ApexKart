@@ -287,19 +287,21 @@ export function TelemetryDesk({
             onHoverS={hover}
           />
         </div>
-        {cursor !== null && (
-          <div className="scope-foot">
-            <Crosshair size={14} />
-            <span className="sky">基准 {point.refSpeedKmh.toFixed(1)} km/h</span>
-            <span className="amber">分析 {point.targetSpeedKmh.toFixed(1)} km/h</span>
-            {ideal && <span className="mint">模拟 {point.idealSpeedKmh.toFixed(1)} km/h</span>}
-            <span>Δ {signed(point.deltaT)} s</span>
-            <span>
-              走线 {point.lateralOffsetM >= 0 ? '偏左' : '偏右'}{' '}
-              {Math.abs(point.lateralOffsetM).toFixed(1)} m
-            </span>
-          </div>
-        )}
+        <div className="scope-foot" aria-live="polite">
+          {cursor !== null && (
+            <>
+              <Crosshair size={14} />
+              <span className="sky">基准 {point.refSpeedKmh.toFixed(1)} km/h</span>
+              <span className="amber">分析 {point.targetSpeedKmh.toFixed(1)} km/h</span>
+              {ideal && <span className="mint">模拟 {point.idealSpeedKmh.toFixed(1)} km/h</span>}
+              <span>Δ {signed(point.deltaT)} s</span>
+              <span>
+                走线 {point.lateralOffsetM >= 0 ? '偏左' : '偏右'}{' '}
+                {Math.abs(point.lateralOffsetM).toFixed(1)} m
+              </span>
+            </>
+          )}
+        </div>
       </section>
       <section className="instrument forces">
         <div className="instrument-head">
