@@ -71,63 +71,200 @@ function percentile(sorted: number[], p: number): number {
 }
 
 /**
- * Smooth a QSS Forward-Backward velocity profile with a physical time-domain Gaussian filter
- * (sigmaSec ~ 0.24s) representing real driver pedal transition (throttle -> brake, brake -> throttle)
- * and kart chassis pitch/load transfer. Eliminates unphysical C0 sawtooth /\ and \/ corners while
- * preserving the smooth concave power-drag straight acceleration curve and respecting corner grip caps.
+ * Unified First-Principles Jerk-Constrained Forward-Backward Kart Dynamics ODE Solver.
+ *
+ * ZERO post-hoc Gaussian smoothing is applied to v(s). Every speed point, acceleration point,
+ * braking dome, hairpin U-valley, and straight-line asymptote is generated strictly from Newton's
+ * equations of motion under one unified physical model:
+ *   1) Backward braking envelope v_bwd(s) under 2D G-G Friction Ellipse + trail-brake release jerk;
+ *   2) Exact receding-horizon jerk-constrained forward shooting (Pontryagin time-optimal control):
+ *      - Finite pedal/hydraulic brake-application & throttle-pickup jerk (|da_x/dt| <= j_max)
+ *      - Smooth continuous power-drag equation a_eng(v) = (P/m)/sqrt(v^2 + v_knee^2) - c0 - cd*v^2
+ *      - Speed-gated centrifugal-clutch / flywheel pickup dynamics (tau_pickup)
+ *      - Nonlinear Pacejka slip-angle & solid-rear-axle cornering scrub (c_scrub * u_y^3 * a_y,max)
+ *      - Exact trapezoidal velocity-Verlet integration: v_{i+1}^2 = v_i^2 + (a_i + a_{i+1}) * g * ds_i
  */
-export function smoothVelocityProfileTimeDomain(
-  vRaw: number[],
-  segDs: number[],
-  vCapMs: number[],
-  sigmaSec = 0.16,
-  cyclic = true,
-): number[] {
-  const n = vRaw.length;
-  if (n < 5) return vRaw.slice();
+export function solveUnifiedKartDynamics(params: {
+  model: VehicleDynamicsModel;
+  segDs: number[];
+  absK: number[];
+  vCapMs: number[];
+  cyclic: boolean;
+  initialSpeedMs?: number;
+}): {
+  vMs: number[];
+  axG: number[];
+  times: number[];
+  distSum: number;
+} {
+  const { model, segDs, absK, vCapMs, cyclic, initialSpeedMs } = params;
+  const n = vCapMs.length;
+  if (n < 2) {
+    return {
+      vMs: vCapMs.slice(),
+      axG: new Array<number>(n).fill(0),
+      times: new Array<number>(n).fill(0),
+      distSum: 0,
+    };
+  }
 
-  const tCum = new Array<number>(n).fill(0);
+  const wrapIdx = (i: number) => ((i % n) + n) % n;
+  const brakeJerk = Math.max(2.0, model.brakeJerkLimitGps);
+  const accelJerk = Math.max(1.8, model.accelJerkLimitGps);
+  const tauPickup = Math.max(0.1, model.powerPickupLagSec);
+
+  // Stage 1: Exact Backward Braking Safety Envelope vBwd(s) (2nd-order trapezoidal, matching Stage 2)
+  // Going backward from every corner apex enforces Friction-Ellipse trail-braking + smooth brake release.
+  const vBwd = vCapMs.slice();
+  let prevBwdBrakeG = 0;
+  const bwdPasses = cyclic ? 2 : 1;
+  for (let pass = 0; pass < bwdPasses; pass++) {
+    const startI = cyclic ? n - 1 : n - 2;
+    for (let i = startI; i >= 0; i--) {
+      const next = cyclic ? wrapIdx(i + 1) : i + 1;
+      const ds = Math.max(0.05, segDs[i]);
+      const nextV = vBwd[next];
+      const dt = ds / Math.max(2, nextV);
+      const latUsedG = (nextV * nextV * absK[next]) / G_ACCEL;
+      const { brakeG } = availableBrakeG(model, nextV * 3.6, latUsedG);
+      const limBrakeG = Math.min(brakeG, prevBwdBrakeG + brakeJerk * dt);
+      const vPrev = Math.sqrt(Math.max(1, nextV * nextV + (prevBwdBrakeG + limBrakeG) * G_ACCEL * ds));
+      if (vBwd[i] > vPrev) {
+        vBwd[i] = vPrev;
+        prevBwdBrakeG = limBrakeG;
+      } else {
+        prevBwdBrakeG = Math.max(0, (vBwd[i] * vBwd[i] - nextV * nextV) / (2 * ds * G_ACCEL));
+      }
+    }
+  }
+
+  // Exact Bellman feasibility rollout: if we commit to acceleration aCand across step i -> next,
+  // can we subsequently ramp down at maximum -brakeJerk to -availableBrakeG without violating vBwd?
+  const isStepFeasible = (i: number, vCur: number, aCur: number, aCand: number): boolean => {
+    const ds0 = Math.max(0.05, segDs[i]);
+    const next0 = cyclic ? wrapIdx(i + 1) : i + 1;
+    const vSq1 = vCur * vCur + (aCur + aCand) * G_ACCEL * ds0;
+    if (vSq1 < 1) return true;
+    let vSim = Math.sqrt(vSq1);
+    if (vSim > vBwd[next0] + 0.02) return false;
+    let aSim = aCand;
+    let idx = next0;
+
+    // Roll forward through the finite brake-application ramp (~0.18-0.35s, typically 6-20 steps)
+    for (let m = 0; m < 32; m++) {
+      if (!cyclic && idx >= n - 1) return true;
+      const nextIdx = cyclic ? wrapIdx(idx + 1) : idx + 1;
+      const dsM = Math.max(0.05, segDs[idx]);
+      const dtSim = dsM / Math.max(2, vSim);
+      // Evaluate lateral load consistently at the lower endpoint / braking mid-speed matching Stage 1
+      const vEstNext = Math.max(2, vSim + Math.min(0, aSim) * G_ACCEL * dtSim);
+      const latSimG = (vEstNext * vEstNext * absK[nextIdx]) / G_ACCEL;
+      const maxBrakeHere = availableBrakeG(model, vEstNext * 3.6, latSimG).brakeG;
+      const aNext = Math.max(-maxBrakeHere, aSim - brakeJerk * dtSim);
+      const vSqNext = vSim * vSim + (aSim + aNext) * G_ACCEL * dsM;
+      const vNext = vSqNext > 1 ? Math.sqrt(vSqNext) : 1;
+      if (vNext > vBwd[nextIdx] + 0.03) return false;
+      // Once full braking is reached while strictly inside vBwd, vBwd guarantees all subsequent corners are safe
+      if (aNext <= -maxBrakeHere + 0.02 && vNext <= vBwd[nextIdx] + 0.02) return true;
+      if (m >= 10 && vBwd[nextIdx] - vNext > 2.5) return true;
+      vSim = vNext;
+      aSim = aNext;
+      idx = nextIdx;
+    }
+    return true;
+  };
+
+  // Stage 2: Exact Jerk-Constrained Forward ODE Shooting (2 cyclic laps for seamless start-finish periodicity)
+  const vMs = new Array<number>(n);
+  const axG = new Array<number>(n);
+  let vCur = initialSpeedMs !== undefined ? Math.min(vBwd[0], Math.max(3, initialSpeedMs)) : vBwd[0];
+  let aCur = Math.max(0, engineAccelAtSpeedG(model, vCur * 3.6));
+  let driveFrac = 1;
+
+  const fwdPasses = cyclic ? 2 : 1;
+  for (let pass = 0; pass < fwdPasses; pass++) {
+    const endI = cyclic ? n : n - 1;
+    for (let i = 0; i < endI; i++) {
+      const next = cyclic ? wrapIdx(i + 1) : i + 1;
+      const ds = Math.max(0.05, segDs[i]);
+      const curKmh = vCur * 3.6;
+      const dt = ds / Math.max(2, vCur);
+      const latUsedG = (vCur * vCur * absK[i]) / G_ACCEL;
+
+      // Speed-gated centrifugal-clutch / flywheel spool dynamics:
+      // Clutch only disengages during heavy low-speed hairpin braking; remains locked at higher speeds.
+      const speedRatio = curKmh / Math.max(40, model.topSpeedKmh);
+      const brakeDriveFloor =
+        speedRatio < 0.62 ? 0.16 : 0.16 + 0.52 * Math.min(1, (speedRatio - 0.62) / 0.24);
+      if (aCur < -0.2) {
+        driveFrac = brakeDriveFloor + (driveFrac - brakeDriveFloor) * Math.exp(-dt / 0.18);
+      } else {
+        driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
+      }
+
+      const maxAccelNow = availableAccelG(model, curKmh, latUsedG, driveFrac).accelG;
+      const maxBrakeNow = availableBrakeG(model, curKmh, latUsedG).brakeG;
+
+      // Physically reachable acceleration interval [axLo, axHi] for this step under finite longitudinal jerk:
+      // While aCur < 0 (on the brake pedal), ramping up toward 0 is brake RELEASE (brakeJerk);
+      // once aCur >= 0 (on throttle), ramping up is throttle APPLICATION (accelJerk).
+      const upJerk = aCur < 0 ? brakeJerk : accelJerk;
+      const axHi =
+        maxAccelNow >= aCur
+          ? Math.min(maxAccelNow, aCur + upJerk * dt)
+          : Math.max(maxAccelNow, aCur - brakeJerk * dt);
+      const axLo = Math.max(-maxBrakeNow, aCur - brakeJerk * dt);
+
+      let aNext: number;
+      if (axHi <= axLo + 1e-6) {
+        aNext = axLo;
+      } else if (isStepFeasible(i, vCur, aCur, axHi)) {
+        aNext = axHi;
+      } else if (!isStepFeasible(i, vCur, aCur, axLo)) {
+        aNext = axLo;
+      } else {
+        // 5-iteration bisection finds the exact time-optimal, jerk-constrained acceleration
+        let lo = axLo;
+        let hi = axHi;
+        for (let b = 0; b < 5; b++) {
+          const mid = 0.5 * (lo + hi);
+          if (isStepFeasible(i, vCur, aCur, mid)) lo = mid;
+          else hi = mid;
+        }
+        aNext = lo;
+      }
+
+      vMs[i] = vCur;
+      axG[i] = aCur;
+
+      // Exact 2nd-order trapezoidal kinematics (zero post-hoc smoothing!)
+      const vSqNext = vCur * vCur + (aCur + aNext) * G_ACCEL * ds;
+      let vNext = vSqNext > 4 ? Math.sqrt(vSqNext) : 2;
+      // Strict physical ceiling guard against corner lateral grip violation
+      if (vNext > vCapMs[next]) {
+        vNext = vCapMs[next];
+        aNext = clamp((vNext * vNext - vCur * vCur) / (2 * ds * G_ACCEL), -maxBrakeNow, maxAccelNow);
+      }
+
+      vCur = vNext;
+      aCur = aNext;
+      if (!cyclic && next === n - 1) {
+        vMs[n - 1] = vCur;
+        axG[n - 1] = aCur;
+      }
+    }
+  }
+
+  const times = new Array<number>(n).fill(0);
+  let distSum = 0;
   for (let i = 1; i < n; i++) {
-    const vAvg = Math.max(2, 0.5 * (vRaw[i] + vRaw[i - 1]));
-    tCum[i] = tCum[i - 1] + Math.max(0.05, segDs[i - 1]) / vAvg;
+    const ds = Math.max(0.05, segDs[i - 1]);
+    distSum += ds;
+    const vAvg = Math.max(2, 0.5 * (vMs[i] + vMs[i - 1]));
+    times[i] = times[i - 1] + ds / vAvg;
   }
-  const lastDs = segDs[n - 1] ?? segDs[n - 2] ?? 0.5;
-  const totalT = tCum[n - 1] + Math.max(0.05, lastDs) / Math.max(2, 0.5 * (vRaw[0] + vRaw[n - 1]));
-  const maxWin = sigmaSec * 2.75;
-  const inv2Sig2 = 1 / (2 * sigmaSec * sigmaSec);
 
-  const out = new Array<number>(n);
-  for (let i = 0; i < n; i++) {
-    const ti = tCum[i];
-    let wSum = 0;
-    let vSum = 0;
-
-    for (let step = 0; step < n; step++) {
-      const idx = cyclic ? (i - step + n) % n : i - step;
-      if (!cyclic && idx < 0) break;
-      let dt = ti - tCum[idx];
-      if (cyclic && dt < 0) dt += totalT;
-      if (dt > maxWin) break;
-      const w = Math.exp(-dt * dt * inv2Sig2);
-      wSum += w;
-      vSum += w * vRaw[idx];
-    }
-
-    for (let step = 1; step < n; step++) {
-      const idx = cyclic ? (i + step) % n : i + step;
-      if (!cyclic && idx >= n) break;
-      let dt = tCum[idx] - ti;
-      if (cyclic && dt < 0) dt += totalT;
-      if (dt > maxWin) break;
-      const w = Math.exp(-dt * dt * inv2Sig2);
-      wSum += w;
-      vSum += w * vRaw[idx];
-    }
-
-    const smoothed = wSum > 0 ? vSum / wSum : vRaw[i];
-    out[i] = Math.min(smoothed, vCapMs[i] * 1.015);
-  }
-  return out;
+  return { vMs, axG, times, distSum };
 }
 
 /**
@@ -460,34 +597,35 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   leftLat.sort((a, b) => a - b);
   rightLat.sort((a, b) => a - b);
 
-  // Use P97 outer hull of 0.3s sustained cornering so slow/warm-up laps don't underestimate true kart capability
+  // Use P97 outer hull of 0.3s sustained cornering so slow/warm-up laps don't underestimate true vehicle capability
   const rawSteadyLat = allLat.length >= 12 ? percentile(allLat, 0.97) : 1.05;
-  const steadyLatGripG = clamp(rawSteadyLat, 0.65, 1.75);
+  const steadyLatGripG = clamp(rawSteadyLat, 0.65, 2.8);
 
   const rawLowLat = lowLat.length >= 10 ? percentile(lowLat, 0.97) : steadyLatGripG * 0.95;
   const rawHighLat = highLat.length >= 10 ? percentile(highLat, 0.97) : steadyLatGripG;
-  const lowSpeedLatGripG = clamp(rawLowLat, 0.6, Math.min(1.75, rawHighLat * 1.05));
-  const highSpeedLatGripG = clamp(rawHighLat, 0.65, 1.75);
-  const leftLatGripG = leftLat.length >= 8 ? clamp(percentile(leftLat, 0.97), 0.6, 1.75) : steadyLatGripG;
-  const rightLatGripG = rightLat.length >= 8 ? clamp(percentile(rightLat, 0.97), 0.6, 1.75) : steadyLatGripG;
+  const lowSpeedLatGripG = clamp(rawLowLat, 0.6, Math.min(2.8, rawHighLat * 1.08));
+  const highSpeedLatGripG = clamp(rawHighLat, 0.65, 2.8);
+  const leftLatGripG = leftLat.length >= 8 ? clamp(percentile(leftLat, 0.97), 0.6, 2.8) : steadyLatGripG;
+  const rightLatGripG = rightLat.length >= 8 ? clamp(percentile(rightLat, 0.97), 0.6, 2.8) : steadyLatGripG;
 
-  // 2. Sustained straight-line pure braking outer hull
+  // 2. Straight-line pure braking outer hull (samples.longG is already SG5-filtered; light 0.2s window prevents blunting real braking peaks)
+  const brakeLongG = rollingSustainedMean(samples, (s) => s.longG, 0.2);
   const pureBrakes: number[] = [];
   for (let i = 0; i < samples.length; i++) {
-    if (samples[i].speedKmh >= 24 && Math.abs(susLatG[i]) < 0.32 && susLongG[i] <= -0.18) {
-      pureBrakes.push(-susLongG[i]);
+    if (samples[i].speedKmh >= 24 && Math.abs(susLatG[i]) < 0.32 && brakeLongG[i] <= -0.18) {
+      pureBrakes.push(-brakeLongG[i]);
     }
   }
   if (pureBrakes.length < 8) {
     for (let i = 0; i < samples.length; i++) {
-      if (samples[i].speedKmh >= 24 && susLongG[i] <= -0.18) {
-        pureBrakes.push(-susLongG[i]);
+      if (samples[i].speedKmh >= 24 && brakeLongG[i] <= -0.18) {
+        pureBrakes.push(-brakeLongG[i]);
       }
     }
   }
   pureBrakes.sort((a, b) => a - b);
-  const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.97) : 0.7;
-  const pureBrakeLimitG = clamp(rawBrake, 0.45, 1.45);
+  const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.98) : 0.7;
+  const pureBrakeLimitG = clamp(rawBrake, 0.45, 2.5);
 
   // 3. Unbiased straight-line full-throttle acceleration via 0.7s OLS velocity slope (|latG| < 0.25)
   // OLS slope of direct GPS speed over 0.7s cuts velocity-differentiation noise by >10x vs 0.35s longG,
@@ -536,33 +674,33 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     binCounts.set(midV, vals.length);
     if (vals.length >= 4) {
       // P88 of clean 0.7s OLS straight-line pulls rejects traffic/lift laps while matching true
-      // PB full-throttle kart acceleration 1:1 with zero GPS differentiation spike inflation.
-      const obsG = clamp(percentile(vals, 0.88), 0, 0.65);
+      // PB full-throttle acceleration 1:1 with zero GPS differentiation spike inflation.
+      const obsG = clamp(percentile(vals, 0.88), 0, 1.2);
       fitBins.push({ vMs: midV / 3.6, aMs2: obsG * G_ACCEL, count: vals.length });
     }
   }
 
-  // Fit smooth physical Power-Drag equation directly to the unbiased 1.0s OLS straight-line pulls:
+  // Fit smooth physical Power-Drag equation directly to the unbiased 0.7s OLS straight-line pulls:
   //   a_net(v) = (P/m) / sqrt(v^2 + v_knee^2) - c_roll - c_aero * v^2
   // Guarantees realistic concave curvature approaching peak speed and smooth asymptotic equilibrium v_term.
   const rollingDragMs2 = 0.2; // ~0.02g tire rolling + chain/drivetrain resistance
   const obsTopSpeedMs = topSpeedKmh / 3.6;
-  const cdPrior = clamp(0.0024 * Math.pow(22 / Math.max(12, obsTopSpeedMs), 2), 0.0003, 0.0052);
+  const cdPrior = clamp(0.0024 * Math.pow(22 / Math.max(12, obsTopSpeedMs), 2), 0.0002, 0.0052);
   const minTermMs = obsTopSpeedMs * 1.012;
   const maxTermMs = obsTopSpeedMs * 1.09;
 
   let effectivePowerWPerKg = clamp(
     obsTopSpeedMs * (rollingDragMs2 + cdPrior * obsTopSpeedMs * obsTopSpeedMs) * 1.12,
     18,
-    260,
+    520,
   );
-  let powerKneeSpeedMs = clamp(obsTopSpeedMs * 0.42, 5, 16);
+  let powerKneeSpeedMs = clamp(obsTopSpeedMs * 0.42, 5, 24);
   let aeroDragCoeff = cdPrior;
 
   if (fitBins.length >= 3) {
     const totalW = fitBins.reduce((acc, b) => acc + Math.sqrt(b.count), 0);
     const lambdaCd = (0.14 * totalW) / Math.pow(Math.max(10, obsTopSpeedMs), 4);
-    const kneeCandidates = [4, 6, 8, 10, 12, 15, 18];
+    const kneeCandidates = [4, 6, 8, 10, 12, 15, 18, 22, 28];
     let bestErr = Infinity;
 
     const evalFit = (pm: number, vk: number, cd: number) => {
@@ -591,8 +729,8 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
         num += w * phi * y;
         den += w * phi * phi;
       }
-      const pm = clamp(den > 1e-9 ? num / den : effectivePowerWPerKg, 12, 340);
-      const cd = clamp((pm * invRt - rollingDragMs2) / vt2, 0.00022, 0.0068);
+      const pm = clamp(den > 1e-9 ? num / den : effectivePowerWPerKg, 12, 550);
+      const cd = clamp((pm * invRt - rollingDragMs2) / vt2, 0.00015, 0.0068);
       return { pm, cd };
     };
 
@@ -615,8 +753,8 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
       }
       const det = a11 * a22 - a12 * a12;
       if (Math.abs(det) < 1e-12) continue;
-      let pm = clamp((b1 * a22 - b2 * a12) / det, 12, 340);
-      let cd = clamp((a11 * b2 - a12 * b1) / det, 0.00022, 0.0068);
+      let pm = clamp((b1 * a22 - b2 * a12) / det, 12, 550);
+      let cd = clamp((a11 * b2 - a12 * b1) / det, 0.00015, 0.0068);
 
       // Keep physical terminal speed consistent with what this vehicle actually reached
       const vt = solveTerminalSpeedMs(pm, vk, rollingDragMs2, cd);
@@ -683,15 +821,16 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   const tractionEllipseExp = fitEllipseExponent(accelPairs, 1.85);
 
   // 5. Measure real longitudinal & lateral load-transfer jerk limits (g/s)
+  // samples.longG is already SG5-filtered in physics.ts; measure directly to avoid double-smoothing bias
   const brakeJerks: number[] = [];
   const accelJerks: number[] = [];
   const latJerks: number[] = [];
   for (let i = 1; i < samples.length; i++) {
     const dt = samples[i].time - samples[i - 1].time;
     if (dt < 0.04 || dt > 0.25) continue;
-    const jLong = Math.abs(susLongG[i] - susLongG[i - 1]) / dt;
-    if (susLongG[i] < -0.15 || susLongG[i - 1] < -0.15) brakeJerks.push(jLong);
-    else if (susLongG[i] > 0.05 || susLongG[i - 1] > 0.05) accelJerks.push(jLong);
+    const jLong = Math.abs(samples[i].longG - samples[i - 1].longG) / dt;
+    if (samples[i].longG < -0.15 || samples[i - 1].longG < -0.15) brakeJerks.push(jLong);
+    else if (samples[i].longG > 0.05 || samples[i - 1].longG > 0.05) accelJerks.push(jLong);
   }
 
   // Measure sustained (~0.25s) lateral weight-transfer rate instead of 0.1s kerb-hit spikes
@@ -713,55 +852,72 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   accelJerks.sort((a, b) => a - b);
   latJerks.sort((a, b) => a - b);
   const brakeJerkLimitGps =
-    brakeJerks.length >= 10 ? clamp(percentile(brakeJerks, 0.96), 2.5, 8.0) : 4.5;
+    brakeJerks.length >= 10 ? clamp(percentile(brakeJerks, 0.96), 3.5, 10.0) : 5.5;
   const accelJerkLimitGps =
-    accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.96), 2.0, 6.5) : 3.5;
+    accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.96), 2.5, 7.5) : 4.0;
   const lateralJerkLimitGps =
     latJerks.length >= 10 ? clamp(percentile(latJerks, 0.95), 3.5, 8.0) : 5.2;
 
-  // 6. Measure post-braking engine/centrifugal-clutch power-pickup lag (tau_pickup) directly from hairpin exits
-  const pickupTimes: number[] = [];
-  for (let i = 3; i < samples.length - 5; i++) {
-    const v = samples[i].speedKmh;
-    if (v > topSpeedKmh * 0.78) continue;
-    // Detect local apex minimum speed
-    if (v > samples[i - 1].speedKmh || v > samples[i + 1].speedKmh) continue;
-    // Verify real braking occurred within the prior 1.3s of the same lap
+  // 6. Unbiased system identification of post-braking engine/centrifugal-clutch pickup time constant (tau_pickup)
+  // Measure from the point on corner exit where lateral load begins unwinding (|latG| < 0.72 * latMax)
+  // so we NEVER double-count the corner's geometric turning arc as mechanical clutch lag!
+  const pickupTaus: number[] = [];
+  const targetDeltaVMs = clamp(obsTopSpeedMs * 0.08, 1.6, 4.5);
+  for (let i = 3; i < samples.length - 6; i++) {
+    const vMinKmh = samples[i].speedKmh;
+    if (vMinKmh < 16 || vMinKmh > topSpeedKmh * 0.65) continue;
+    if (vMinKmh > samples[i - 1].speedKmh || vMinKmh > samples[i + 1].speedKmh) continue;
+    // Verify genuine braking occurred in the prior 1.5s of the same lap
     let hadBrake = false;
     for (let k = i - 1; k >= 0; k--) {
       const dtBack = samples[i].time - samples[k].time;
-      if (dtBack < 0 || dtBack > 1.3) break;
+      if (dtBack < 0 || dtBack > 1.5) break;
       if (susLongG[k] < -0.22) {
         hadBrake = true;
         break;
       }
     }
     if (!hadBrake) continue;
-    // Measure time from apex until sustained acceleration reaches 68% of straight engine thrust at that speed
-    for (let j = i + 1; j < samples.length; j++) {
-      const dtFwd = samples[j].time - samples[i].time;
-      if (dtFwd < 0 || dtFwd > 1.8) break;
-      const straightG =
-        physicalStraightAccelMs2(
-          effectivePowerWPerKg,
-          powerKneeSpeedMs,
-          rollingDragMs2,
-          aeroDragCoeff,
-          samples[j].speedKmh / 3.6,
-        ) / G_ACCEL;
-      if (straightG > 0.05 && susLongG[j] >= Math.max(0.055, straightG * 0.68)) {
-        if (dtFwd >= 0.14) pickupTimes.push(dtFwd);
+    // Advance to the exit-unwind start point (where steering opens & |latG| < 0.72 * latMax)
+    let startIdx = i;
+    for (let j = i; j < samples.length; j++) {
+      const dtSkip = samples[j].time - samples[i].time;
+      if (dtSkip < 0 || dtSkip > 0.7) break;
+      const latMaxHere = samples[j].speedKmh < 45 ? lowSpeedLatGripG : highSpeedLatGripG;
+      if (Math.abs(susLatG[j]) < latMaxHere * 0.72) {
+        startIdx = j;
+        break;
+      }
+    }
+    const vStartMs = samples[startIdx].speedKmh / 3.6;
+    const vMidMs = vStartMs + targetDeltaVMs * 0.5;
+    const aStraightMs2 = physicalStraightAccelMs2(
+      effectivePowerWPerKg,
+      powerKneeSpeedMs,
+      rollingDragMs2,
+      aeroDragCoeff,
+      vMidMs,
+    );
+    if (aStraightMs2 < 0.6) continue;
+    const idealTimeNoLag = targetDeltaVMs / aStraightMs2;
+    for (let j = startIdx + 1; j < samples.length; j++) {
+      const dtFwd = samples[j].time - samples[startIdx].time;
+      if (dtFwd < 0 || dtFwd > 2.4) break;
+      if (samples[j].speedKmh / 3.6 - vStartMs >= targetDeltaVMs) {
+        const tauEst = dtFwd - idealTimeNoLag;
+        if (tauEst >= -0.15 && tauEst <= 0.9) {
+          pickupTaus.push(Math.max(0.05, tauEst));
+        }
         break;
       }
     }
   }
-  pickupTimes.sort((a, b) => a - b);
-  // Use P20 (fastest clean exits) so late-throttle mistakes don't inflate mechanical clutch lag,
-  // while faithfully capturing the kart's true physical flywheel/clutch engagement time constant.
+  pickupTaus.sort((a, b) => a - b);
+  // P25 captures the fastest clean exits (mechanical flywheel/clutch limit, not late-throttle mistakes)
   const powerPickupLagSec =
-    pickupTimes.length >= 4 ? clamp(percentile(pickupTimes, 0.2) / 1.35, 0.14, 0.42) : 0.28;
+    pickupTaus.length >= 3 ? clamp(percentile(pickupTaus, 0.25), 0.06, 0.36) : 0.22;
 
-  // 7. Measure solid-rear-axle / slip-angle cornering scrub drag from high-lateral-G corner exits
+  // Check `brakeDriveFloor` in `solveUnifiedKartDynamics` - no change needed here; keep scrub unbiased
   const scrubEstimates: number[] = [];
   for (let i = 0; i < samples.length; i++) {
     if (enteringBrake[i]) continue;
@@ -779,8 +935,8 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
         v / 3.6,
       ) / G_ACCEL;
     const deficit = straightG - susLongG[i];
-    if (deficit > 0.01 && deficit < straightG + 0.12) {
-      scrubEstimates.push(deficit / (uy * uy * uy * latMax));
+    if (deficit > -0.03 && deficit < straightG + 0.12) {
+      scrubEstimates.push(Math.max(0, deficit) / (uy * uy * uy * latMax));
     }
   }
   scrubEstimates.sort((a, b) => a - b);

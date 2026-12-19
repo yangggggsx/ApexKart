@@ -1,11 +1,9 @@
 import { AlignedPoint, CornerSegment, ProcessedSample } from './types';
 import {
-  availableAccelG,
-  availableBrakeG,
   engineAccelAtSpeedG,
   identifyVehicleDynamics,
   lateralGripAtSpeed,
-  smoothVelocityProfileTimeDomain,
+  solveUnifiedKartDynamics,
   type VehicleDynamicsModel,
 } from './vehicleDynamics';
 
@@ -188,99 +186,20 @@ export function solvePhysicsLimitLap(params: {
     (alignedPoints[n - 1].pbDistance - alignedPoints[0].pbDistance) / Math.max(1, n - 1),
   );
 
-  // Cyclic 3-pass Forward-Backward solver with Friction Ellipse + Power-Drag + Centrifugal-Clutch Pickup Lag
-  // Pass 0 carves braking zones; Pass 1-2 apply post-braking engine/clutch spool dynamics (creating realistic U-valleys).
-  const vIdeal = vCapMs.slice();
-  let prevAccelG = Math.max(0, model.accelCurve[0]?.maxLongG ?? 0.2);
-  let prevBrakeG = 0;
-  let driveFrac = 1;
-  const tauPickup = Math.max(0.1, model.powerPickupLagSec);
-  for (let pass = 0; pass < 3; pass++) {
-    // Forward pass: smooth power-drag acceleration + clutch/flywheel spool lag + solid-axle corner scrub
-    for (let i = 0; i < n; i++) {
-      const next = (i + 1) % n;
-      const ds =
-        next === 0
-          ? avgStepDs
-          : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
-      if (ds <= 0) continue;
-      const curV = vIdeal[i];
-      const curKmh = curV * 3.6;
-      const dt = ds / Math.max(2, curV);
-      const latUsedG = (curV * curV * absK[i]) / G_ACCEL;
-
-      // Track engine/clutch spool state across braking -> apex -> exit transitions:
-      // Centrifugal clutch only disengages at low speed/RPM (hairpins); at higher speeds it remains mechanically locked.
-      const nextExistingV = vIdeal[next];
-      const existingDecelG =
-        nextExistingV < curV
-          ? (curV * curV - nextExistingV * nextExistingV) / (2 * ds * G_ACCEL)
-          : 0;
-      const speedRatio = curKmh / Math.max(40, model.topSpeedKmh);
-      const brakeDriveFloor =
-        speedRatio < 0.62 ? 0.16 : 0.16 + 0.52 * Math.min(1, (speedRatio - 0.62) / 0.24);
-      if (pass > 0 && existingDecelG > 0.22) {
-        driveFrac = brakeDriveFloor + (driveFrac - brakeDriveFloor) * Math.exp(-dt / 0.18);
-      } else {
-        driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
-      }
-
-      const { accelG } = availableAccelG(model, curKmh, latUsedG, pass > 0 ? driveFrac : 1);
-      // Enforce physical throttle-pickup slew rate on positive acceleration; allow natural drag bleed if accelG < 0
-      const limitedAccelG =
-        accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
-      const vNextMax = Math.sqrt(Math.max(1, curV * curV + 2 * limitedAccelG * G_ACCEL * ds));
-      if (vIdeal[next] > vNextMax) {
-        vIdeal[next] = vNextMax;
-        prevAccelG = Math.max(0, limitedAccelG);
-      } else {
-        const actualAccelG = Math.max(0, (vIdeal[next] * vIdeal[next] - curV * curV) / (2 * ds * G_ACCEL));
-        prevAccelG = actualAccelG;
-      }
-    }
-
-    // Backward pass: coupled trail-braking allocation strictly on the Friction Ellipse + brake-release jerk limit
-    for (let i = n - 1; i >= 0; i--) {
-      const next = (i + 1) % n;
-      const ds =
-        next === 0
-          ? avgStepDs
-          : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
-      if (ds <= 0) continue;
-      const nextV = vIdeal[next];
-      const nextKmh = nextV * 3.6;
-      const dt = ds / Math.max(2, nextV);
-      const latUsedG = (nextV * nextV * absK[i]) / G_ACCEL;
-      const { brakeG } = availableBrakeG(model, nextKmh, latUsedG);
-      // Physical brake build/release jerk limit (prevents instant 0->100% step braking)
-      const limitedBrakeG = Math.min(brakeG, prevBrakeG + model.brakeJerkLimitGps * dt);
-      const vPrevMax = Math.sqrt(Math.max(1, nextV * nextV + 2 * limitedBrakeG * G_ACCEL * ds));
-      if (vIdeal[i] > vPrevMax) {
-        vIdeal[i] = vPrevMax;
-        prevBrakeG = limitedBrakeG;
-      } else {
-        const actualBrakeG = Math.max(0, (vIdeal[i] * vIdeal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
-        prevBrakeG = actualBrakeG;
-      }
-    }
-  }
-
-  // Apply physical pedal-transition & chassis-pitch time-domain smoothing (sigma = 0.24s)
-  // so braking initiation /\ and apex rotation \/ form realistic smooth arcs instead of C0 sawtooth corners.
   const segDsArr = new Array<number>(n);
   for (let i = 0; i < n; i++) {
     segDsArr[i] =
       i + 1 < n ? Math.max(0.05, alignedPoints[i + 1].pbDistance - alignedPoints[i].pbDistance) : avgStepDs;
   }
-  const vSmooth = smoothVelocityProfileTimeDomain(vIdeal, segDsArr, vCapMs, 0.16, true);
 
-  // Integrate ideal cumulative time along the grid
-  const idealTimes = new Array<number>(n).fill(0);
-  for (let i = 1; i < n; i++) {
-    const ds = alignedPoints[i].pbDistance - alignedPoints[i - 1].pbDistance;
-    const vAvg = Math.max(2, (vSmooth[i - 1] + vSmooth[i]) * 0.5);
-    idealTimes[i] = idealTimes[i - 1] + ds / vAvg;
-  }
+  // Unified First-Principles Jerk-Constrained ODE Solver (ZERO post-hoc Gaussian smoothing!)
+  const { vMs: vSmooth, times: idealTimes } = solveUnifiedKartDynamics({
+    model,
+    segDs: segDsArr,
+    absK,
+    vCapMs,
+    cyclic: true,
+  });
 
   const updatedPoints: AlignedPoint[] = alignedPoints.map((p, i) => ({
     ...p,

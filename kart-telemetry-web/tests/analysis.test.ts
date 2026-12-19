@@ -144,6 +144,9 @@ it('reads a 25 Hz real VBOX log and matches the recorded 1m54.62s best lap', () 
   expect(a.laps[1].distanceM).toBeGreaterThan(6400);
   expect(a.laps[1].maxSpeedKmh).toBeGreaterThan(240);
   expect(a.laps[1].maxSpeedKmh).toBeLessThan(320);
+  // Real human 25Hz VBOX telemetry: unified first-principles ODE limit must be strictly <= real PB and realistic
+  expect(a.physicsLimitLapTime).toBeLessThanOrEqual(a.laps[1].lapTime);
+  expect(a.physicsLimitLapTime).toBeGreaterThan(a.laps[1].lapTime * 0.85);
 });
 
 it('keeps substantially faster same-track data out of the local model and sector pool', () => {
@@ -251,8 +254,8 @@ it('identifies a physically monotonic vehicle dynamics model with strict frictio
   expect(maxSecondDiff).toBeLessThan(0.65);
 
   // Kart powertrain pickup lag & solid-axle cornering scrub create realistic U-shaped hairpin valleys
-  expect(vm.powerPickupLagSec).toBeGreaterThanOrEqual(0.14);
-  expect(vm.powerPickupLagSec).toBeLessThanOrEqual(0.45);
+  expect(vm.powerPickupLagSec).toBeGreaterThanOrEqual(0.06);
+  expect(vm.powerPickupLagSec).toBeLessThanOrEqual(0.55);
   expect(vm.cornerScrubCoeff).toBeGreaterThanOrEqual(0.045);
   expect(vm.cornerScrubCoeff).toBeLessThanOrEqual(0.125);
   const fullClutchExit = availableAccelG(vm, 38, lat55 * 0.75, 1.0).accelG;

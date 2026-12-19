@@ -1,10 +1,9 @@
 import type { DriverState, SessionAnalytics } from './types';
 import type { CustomCornerWalls } from './satelliteTiles';
 import {
-  availableAccelG,
   availableBrakeG,
   lateralGripAtSpeed,
-  smoothVelocityProfileTimeDomain,
+  solveUnifiedKartDynamics,
 } from './vehicleDynamics';
 
 const G_ACCEL = 9.80665;
@@ -531,78 +530,17 @@ export function solveFullLapOptimalLine(
       vCapMs[i] = Math.min(topSpeedMs, Math.max(baseCap, pbFloor));
     }
 
-    // Cyclic 3-pass TUMFTM calc_vel_profile Forward-Backward integration + kart clutch pickup lag
-    const vFinal = vCapMs.slice();
-    let prevAccelG = model.accelCurve[0]?.maxLongG ?? 0.2;
-    let prevBrakeG = 0;
-    let driveFrac = 1;
-    const tauPickup = Math.max(0.1, model.powerPickupLagSec);
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 0; i < n; i++) {
-        const next = wrap(i + 1, n);
-        const ds = segDs[i];
-        const curV = vFinal[i];
-        const curKmh = curV * 3.6;
-        const dt = ds / Math.max(2, curV);
-        const latUsedG = (curV * curV * Math.abs(signedK[i])) / G_ACCEL;
+    // Unified First-Principles Jerk-Constrained ODE Solver (exact same physics engine as Workbench, ZERO post-hoc smoothing!)
+    const absKArr = signedK.map((k) => Math.abs(k));
+    const solved = solveUnifiedKartDynamics({
+      model,
+      segDs,
+      absK: absKArr,
+      vCapMs,
+      cyclic: true,
+    });
 
-        const nextExistingV = vFinal[next];
-        const existingDecelG =
-          nextExistingV < curV
-            ? (curV * curV - nextExistingV * nextExistingV) / (2 * ds * G_ACCEL)
-            : 0;
-        const speedRatio = curKmh / Math.max(40, model.topSpeedKmh);
-        const brakeDriveFloor =
-          speedRatio < 0.62 ? 0.16 : 0.16 + 0.52 * Math.min(1, (speedRatio - 0.62) / 0.24);
-        if (pass > 0 && existingDecelG > 0.22) {
-          driveFrac = brakeDriveFloor + (driveFrac - brakeDriveFloor) * Math.exp(-dt / 0.18);
-        } else {
-          driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
-        }
-
-        const { accelG } = availableAccelG(model, curKmh, latUsedG, pass > 0 ? driveFrac : 1);
-        const limAccelG =
-          accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
-        const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
-        if (vFinal[next] > vNext) {
-          vFinal[next] = vNext;
-          prevAccelG = Math.max(0, limAccelG);
-        } else {
-          prevAccelG = Math.max(0, (vFinal[next] * vFinal[next] - curV * curV) / (2 * ds * G_ACCEL));
-        }
-      }
-
-      for (let i = n - 1; i >= 0; i--) {
-        const next = wrap(i + 1, n);
-        const ds = segDs[i];
-        const nextV = vFinal[next];
-        const dt = ds / Math.max(2, nextV);
-        const latUsedG = (nextV * nextV * Math.abs(signedK[i])) / G_ACCEL;
-        const { brakeG } = availableBrakeG(model, nextV * 3.6, latUsedG);
-        const limBrakeG = Math.min(brakeG, prevBrakeG + model.brakeJerkLimitGps * dt);
-        const vPrev = Math.sqrt(Math.max(1, nextV * nextV + 2 * limBrakeG * G_ACCEL * ds));
-        if (vFinal[i] > vPrev) {
-          vFinal[i] = vPrev;
-          prevBrakeG = limBrakeG;
-        } else {
-          prevBrakeG = Math.max(0, (vFinal[i] * vFinal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
-        }
-      }
-    }
-
-    // Physical pedal-transition & chassis-pitch smoothing (sigma = 0.16s) to eliminate sawtooth /\ and \/ corners
-    const vSmooth = smoothVelocityProfileTimeDomain(vFinal, segDs, vCapMs, 0.16, true);
-
-    const times = new Array<number>(n).fill(0);
-    let distSum = 0;
-    for (let i = 1; i < n; i++) {
-      const ds = segDs[i - 1];
-      distSum += ds;
-      const vAvg = Math.max(2, 0.5 * (vSmooth[i] + vSmooth[i - 1]));
-      times[i] = times[i - 1] + ds / vAvg;
-    }
-
-    return { vFinal: vSmooth, times, distSum, signedK, dKds, segDs };
+    return { vFinal: solved.vMs, axG: solved.axG, times: solved.times, distSum: solved.distSum, signedK, dKds, segDs };
   };
 
   // Run EXACT same GGV solver on PB's actual path AND on the closed-loop optimal racing line
@@ -610,15 +548,11 @@ export function solveFullLapOptimalLine(
   const sameLineRes = solveProfileOnPath(pbPathCoords, true);
   const optRes = solveProfileOnPath(coords, false);
 
-  // Build final FullLapLinePoint array from optRes
+  // Build final FullLapLinePoint array directly from ODE state (vFinal + axG)
   const points: FullLapLinePoint[] = [];
   for (let i = 0; i < n; i++) {
     const vFinal = optRes.vFinal;
-    const vPrev = vFinal[wrap(i - 1, n)];
-    const vNext = vFinal[wrap(i + 1, n)];
-    const ds2 = optRes.segDs[wrap(i - 1, n)] + optRes.segDs[i];
-    const longMs2 = (vNext * vNext - vPrev * vPrev) / Math.max(0.5, ds2);
-    const longG = clamp(longMs2 / G_ACCEL, -1.6, 0.8);
+    const longG = clamp(optRes.axG[i], -1.6, 0.8);
     const latG = clamp((vFinal[i] * vFinal[i] * optRes.signedK[i]) / G_ACCEL, -2.5, 2.5);
     const { brakeG: availB, latUsageRatio } = availableBrakeG(
       model,
