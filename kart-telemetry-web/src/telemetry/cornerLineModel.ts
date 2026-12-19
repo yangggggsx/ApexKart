@@ -142,17 +142,27 @@ function circumradius(
   return clamp((ab * bc * ca) / (2 * area2), 3, 120);
 }
 
-function computeApexRadius(pts: { x: number; y: number }[], apexIdx: number): number {
+function computeMinCornerRadius(
+  pts: { s: number; x: number; y: number }[],
+  entryIdx: number,
+  exitIdx: number,
+): number {
   const n = pts.length;
   if (n < 7) return 20;
-  const span = Math.max(3, Math.min(7, Math.floor(n / 7)));
+  const totalS = Math.max(1, pts[n - 1].s - pts[0].s);
+  const avgDs = totalS / Math.max(1, n - 1);
+  // Use a physical ~5m half-chord so GPS noise never produces fake kinks or flat chords
+  const span = clamp(Math.round(5.0 / Math.max(0.25, avgDs)), 2, Math.floor((n - 1) / 3));
   const radii: number[] = [];
-  for (let offset = -2; offset <= 2; offset++) {
-    const mid = clamp(apexIdx + offset, span, n - 1 - span);
-    radii.push(circumradius(pts[mid - span], pts[mid], pts[mid + span]));
+  const lo = Math.max(span, entryIdx);
+  const hi = Math.min(n - 1 - span, exitIdx);
+  for (let i = lo; i <= hi; i++) {
+    radii.push(circumradius(pts[i - span], pts[i], pts[i + span]));
   }
+  if (radii.length === 0) return 20;
   radii.sort((a, b) => a - b);
-  return radii[Math.floor(radii.length / 2)];
+  // 15th percentile captures the true tightest corner arc while ignoring isolated 1-point GPS spikes
+  return radii[Math.floor(radii.length * 0.15)];
 }
 
 function projectLapOntoSpine(
@@ -160,7 +170,6 @@ function projectLapOntoSpine(
   spine: { s: number; x: number; y: number; tx: number; ty: number; nx: number; ny: number }[],
   insideSign: 1 | -1,
   entryIdx: number,
-  apexIdx: number,
   exitIdx: number,
 ): ProjectedLapLine | null {
   const samples = lap.samples;
@@ -267,7 +276,7 @@ function projectLapOntoSpine(
     minSpeedKmh,
     entrySpeedKmh: projected[entryIdx]?.speedKmh ?? projected[0].speedKmh,
     exitSpeedKmh: projected[exitIdx]?.speedKmh ?? projected[projected.length - 1].speedKmh,
-    apexRadiusM: computeApexRadius(projected, apexIdx),
+    apexRadiusM: computeMinCornerRadius(projected, entryIdx, exitIdx),
     pace01: 0,
     rank: 0,
     points: projected,
@@ -281,7 +290,6 @@ function buildFallbackLineFromAligned(
   useTarget: boolean,
   lapNumber: number,
   entryIdx: number,
-  apexIdx: number,
   exitIdx: number,
 ): ProjectedLapLine {
   const t0 = useTarget ? slice[0].targetTime : slice[0].refTime;
@@ -314,114 +322,229 @@ function buildFallbackLineFromAligned(
     minSpeedKmh: Math.min(...cornerPts.map((p) => p.speedKmh)),
     entrySpeedKmh: points[entryIdx]?.speedKmh ?? points[0].speedKmh,
     exitSpeedKmh: points[exitIdx]?.speedKmh ?? points[points.length - 1].speedKmh,
-    apexRadiusM: computeApexRadius(points, apexIdx),
+    apexRadiusM: computeMinCornerRadius(points, entryIdx, exitIdx),
     pace01: 0,
     rank: 0,
     points,
   };
 }
 
+function discreteCurvature(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const bcx = cx - bx;
+  const bcy = cy - by;
+  const acx = cx - ax;
+  const acy = cy - ay;
+  const ab = Math.hypot(abx, aby);
+  const bc = Math.hypot(bcx, bcy);
+  const ac = Math.hypot(acx, acy);
+  const denom = ab * bc * ac;
+  if (denom < 1e-3) return 0;
+  const cross = abx * bcy - aby * bcx;
+  return (2 * cross) / denom;
+}
+
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
 /**
- * Solves a true minimum-curvature outside -> late-apex inside -> outside racing line
- * constrained strictly inside the reconstructed track corridor.
+ * Solves a true smooth minimum-curvature (max-radius) racing line inside the real track corridor
+ * by optimizing exact Euclidean curvature energy (L2 + L4) on coarse ~4.5m control stations
+ * and cubic-spline interpolating back onto the dense 0.5m spine.
  */
 function solveGeometricAiLine(
   spine: SpineSample[],
   insideSign: 1 | -1,
   trackWidthM: number,
   entryIdx: number,
-  apexIdx: number,
   exitIdx: number,
   session: SessionAnalytics,
-  referenceEntrySpeedKmh: number,
+  bestRealLap: ProjectedLapLine,
 ): ProjectedLapLine {
   const n = spine.length;
-  const kerbMargin = clamp(trackWidthM * 0.14, 0.85, 1.25);
+  const kerbMargin = clamp(trackWidthM * 0.13, 0.85, 1.15);
 
   const lo = new Array<number>(n);
   const hi = new Array<number>(n);
-  const d = new Array<number>(n);
-
   for (let i = 0; i < n; i++) {
     const a = spine[i].rightEdgeOff;
     const b = spine[i].leftEdgeOff;
-    lo[i] = Math.min(a, b) + kerbMargin;
-    hi[i] = Math.max(a, b) - kerbMargin;
-    d[i] = spine[i].corridorCenterOff;
-  }
-
-  // Initialize with a clean outside -> slightly-late inside apex -> outside arc in corridor coordinates
-  // so 2D minimum-curvature relaxation starts in the right basin and never jumps to the outer wall.
-  const entryS = spine[entryIdx].s;
-  const apexS = spine[apexIdx].s;
-  const exitS = spine[exitIdx].s;
-  const cornerLen = Math.max(12, exitS - entryS);
-  const lateApexS = apexS + cornerLen * 0.06;
-  const preSigma = Math.max(8, (lateApexS - (entryS - 10)) * 0.45);
-  const postSigma = Math.max(8, (exitS + 12 - lateApexS) * 0.45);
-
-  for (let i = 0; i < n; i++) {
-    const outerTarget = insideSign > 0 ? lo[i] + 0.2 : hi[i] - 0.2;
-    const innerTarget = insideSign > 0 ? hi[i] - 0.1 : lo[i] + 0.1;
-    const ds = spine[i].s - lateApexS;
-    const sig = ds <= 0 ? preSigma : postSigma;
-    const wApex = Math.exp(-0.5 * (ds / sig) * (ds / sig));
-    d[i] = clamp(outerTarget + (innerTarget - outerTarget) * wApex, lo[i], hi[i]);
-  }
-
-  // Refine with damped 4th-order minimum-curvature (biharmonic) + light tension relaxation in 2D world space
-  for (let iter = 0; iter < 80; iter++) {
-    const next = d.slice();
-    for (let i = 2; i < n - 2; i++) {
-      const px = (k: number) => spine[k].x + spine[k].nx * d[k];
-      const py = (k: number) => spine[k].y + spine[k].ny * d[k];
-      // 4th-order minimum-curvature target: P_i = (4*(P_{i-1}+P_{i+1}) - (P_{i-2}+P_{i+2})) / 6
-      const bx = (4 * (px(i - 1) + px(i + 1)) - (px(i - 2) + px(i + 2))) / 6;
-      const by = (4 * (py(i - 1) + py(i + 1)) - (py(i - 2) + py(i + 2))) / 6;
-      // Blend 85% minimum-curvature + 15% tension for smooth, kink-free geometry
-      const mx = 0.5 * (px(i - 1) + px(i + 1));
-      const my = 0.5 * (py(i - 1) + py(i + 1));
-      const tx = 0.85 * bx + 0.15 * mx;
-      const ty = 0.85 * by + 0.15 * my;
-      const dTarget = (tx - spine[i].x) * spine[i].nx + (ty - spine[i].y) * spine[i].ny;
-      next[i] = clamp(d[i] + 0.22 * (dTarget - d[i]), lo[i], hi[i]);
+    const rawLo = Math.min(a, b) + kerbMargin;
+    const rawHi = Math.max(a, b) - kerbMargin;
+    if (rawLo <= rawHi) {
+      lo[i] = rawLo;
+      hi[i] = rawHi;
+    } else {
+      lo[i] = hi[i] = spine[i].corridorCenterOff;
     }
-    for (let i = 2; i < n - 2; i++) d[i] = next[i];
   }
 
-  const smoothD = smoothArray(d, 2, 2).map((v, i) => clamp(v, lo[i], hi[i]));
+  // 1. Pick ~20–28 control stations spaced ~4.5m apart along the corner slice
+  const totalS = Math.max(1, spine[n - 1].s - spine[0].s);
+  const numCtrl = clamp(Math.round(totalS / 4.5) + 1, 10, Math.min(30, n));
+  const ctrlIdx = new Array<number>(numCtrl);
+  for (let k = 0; k < numCtrl; k++) {
+    ctrlIdx[k] = Math.round((k * (n - 1)) / (numCtrl - 1));
+  }
+
+  // Initialize control offsets from the fastest real lap (clamped inside real track walls)
+  const cLo = ctrlIdx.map((idx) => lo[idx]);
+  const cHi = ctrlIdx.map((idx) => hi[idx]);
+  const c = ctrlIdx.map((idx) => clamp(bestRealLap.points[idx].offsetM, lo[idx], hi[idx]));
+
+  const cX = (k: number, val = c[k]) => spine[ctrlIdx[k]].x + spine[ctrlIdx[k]].nx * val;
+  const cY = (k: number, val = c[k]) => spine[ctrlIdx[k]].y + spine[ctrlIdx[k]].ny * val;
+
+  const tripleEnergy = (k: number, overrideIdx: number, overrideVal: number): number => {
+    if (k <= 0 || k >= numCtrl - 1) return 0;
+    const ax = cX(k - 1, k - 1 === overrideIdx ? overrideVal : c[k - 1]);
+    const ay = cY(k - 1, k - 1 === overrideIdx ? overrideVal : c[k - 1]);
+    const bx = cX(k, k === overrideIdx ? overrideVal : c[k]);
+    const by = cY(k, k === overrideIdx ? overrideVal : c[k]);
+    const cx = cX(k + 1, k + 1 === overrideIdx ? overrideVal : c[k + 1]);
+    const cy = cY(k + 1, k + 1 === overrideIdx ? overrideVal : c[k + 1]);
+    const kappa = discreteCurvature(ax, ay, bx, by, cx, cy);
+    const k2 = kappa * kappa;
+    const ds = 0.5 * (Math.hypot(bx - ax, by - ay) + Math.hypot(cx - bx, cy - by));
+    // Pure L2 + L4 curvature energy maximizes minimum turning radius with zero kinks
+    return (k2 + 18 * k2 * k2) * ds + 0.00001 * ds;
+  };
+
+  const localObj = (k: number, val: number): number =>
+    tripleEnergy(k - 1, k, val) + tripleEnergy(k, k, val) + tripleEnergy(k + 1, k, val);
+
+  // 2. Exact coordinate-wise descent (guaranteed monotonic decrease, zero oscillation/kinks)
+  const phi = 0.38196601125; // golden ratio complement
+  for (let pass = 0; pass < 90; pass++) {
+    const stepSpan = pass < 30 ? 1.0 : pass < 60 ? 0.45 : 0.18;
+    for (let k = 1; k < numCtrl - 1; k++) {
+      const span = cHi[k] - cLo[k];
+      if (span < 0.02) continue;
+      let a = Math.max(cLo[k], c[k] - span * stepSpan);
+      let b = Math.min(cHi[k], c[k] + span * stepSpan);
+      // 7 steps of golden-section search find exact local minimum to ~0.02m
+      let x1 = a + phi * (b - a);
+      let x2 = b - phi * (b - a);
+      let f1 = localObj(k, x1);
+      let f2 = localObj(k, x2);
+      for (let it = 0; it < 7; it++) {
+        if (f1 < f2) {
+          b = x2;
+          x2 = x1;
+          f2 = f1;
+          x1 = a + phi * (b - a);
+          f1 = localObj(k, x1);
+        } else {
+          a = x1;
+          x1 = x2;
+          f1 = f2;
+          x2 = b - phi * (b - a);
+          f2 = localObj(k, x2);
+        }
+      }
+      c[k] = f1 < f2 ? x1 : x2;
+    }
+    // Gently relax endpoints too so entry/exit naturally start from outside of the turn
+    for (const endK of [0, numCtrl - 1]) {
+      const span = cHi[endK] - cLo[endK];
+      if (span < 0.02) continue;
+      let bestV = c[endK];
+      let bestF = localObj(endK, bestV);
+      for (const delta of [-0.35, -0.12, 0.12, 0.35]) {
+        const cand = clamp(c[endK] + delta, cLo[endK], cHi[endK]);
+        const f = localObj(endK, cand);
+        if (f < bestF) {
+          bestF = f;
+          bestV = cand;
+        }
+      }
+      c[endK] = bestV;
+    }
+  }
+
+  // 3. Cubic Catmull-Rom interpolation from control stations back onto the dense 0.5m spine
+  const denseD = new Array<number>(n);
+  let seg = 0;
+  for (let i = 0; i < n; i++) {
+    while (seg < numCtrl - 2 && ctrlIdx[seg + 1] < i) seg++;
+    const i0 = ctrlIdx[seg];
+    const i1 = ctrlIdx[seg + 1];
+    const u = i1 > i0 ? clamp((i - i0) / (i1 - i0), 0, 1) : 0;
+    const p0 = c[Math.max(0, seg - 1)];
+    const p1 = c[seg];
+    const p2 = c[seg + 1];
+    const p3 = c[Math.min(numCtrl - 1, seg + 2)];
+    denseD[i] = clamp(catmullRom(p0, p1, p2, p3, u), lo[i], hi[i]);
+  }
+  const smoothD = smoothArray(denseD, 2, 1).map((v, i) => clamp(v, lo[i], hi[i]));
+
   const coords = smoothD.map((off, i) => ({
+    s: spine[i].s,
     x: spine[i].x + spine[i].nx * off,
     y: spine[i].y + spine[i].ny * off,
     off,
   }));
 
-  // Compute physical speed limit along the solved geometric line using its real turning radii
-  const maxLatMs2 = Math.max(8.5, session.sessionGripLimitG * 9.81);
-  const maxBrakeMs2 = Math.max(5.5, session.sessionBrakeLimitG * 9.81);
+  // 4. Compute realistic speed profile using actual measured session grip, brake, and engine accel envelope
+  const maxLatMs2 = Math.max(8.0, session.sessionGripLimitG * 9.81);
+  const maxBrakeMs2 = Math.max(5.0, session.sessionBrakeLimitG * 9.81);
   const topSpeedMs = Math.max(
-    referenceEntrySpeedKmh / 3.6,
+    bestRealLap.points[0].speedKmh / 3.6,
     ...session.laps.map((l) => l.maxSpeedKmh / 3.6),
     18,
   );
+  const lookupAccelMs2 = (speedKmh: number): number => {
+    const env = session.maxObservedAccelEnvelope;
+    if (env && env.length > 0) {
+      let best = env[0];
+      let bestD = Infinity;
+      for (const bin of env) {
+        const dSpd = Math.abs(bin.speedKmh - speedKmh);
+        if (dSpd < bestD) {
+          bestD = dSpd;
+          best = bin;
+        }
+      }
+      return clamp(best.maxLongG * 9.81, 0.5, 4.2);
+    }
+    const r = clamp(speedKmh / (topSpeedMs * 3.6), 0, 1);
+    return Math.max(0.6, 2.6 * (1 - 0.72 * r * r));
+  };
 
+  const avgDs = totalS / Math.max(1, n - 1);
+  const curSpan = clamp(Math.round(4.5 / Math.max(0.25, avgDs)), 2, Math.floor((n - 1) / 3));
   const vLimit = new Array<number>(n).fill(topSpeedMs);
   for (let i = 0; i < n; i++) {
-    const span = Math.max(2, Math.min(4, Math.floor(n / 10)));
-    const a = coords[Math.max(0, i - span)];
+    const a = coords[Math.max(0, i - curSpan)];
     const b = coords[i];
-    const c = coords[Math.min(n - 1, i + span)];
-    const r = circumradius(a, b, c);
+    const cPt = coords[Math.min(n - 1, i + curSpan)];
+    const r = circumradius(a, b, cPt);
     vLimit[i] = Math.min(topSpeedMs, Math.sqrt(maxLatMs2 * r));
   }
 
-  // Forward acceleration pass
+  // Forward acceleration pass starting from the actual entry speed of the fastest real lap
   const vFwd = vLimit.slice();
-  vFwd[0] = Math.min(vLimit[0], Math.max(6, referenceEntrySpeedKmh / 3.6));
+  vFwd[0] = Math.min(vLimit[0], Math.max(5, bestRealLap.points[0].speedKmh / 3.6));
   for (let i = 1; i < n; i++) {
     const ds = Math.max(0.2, Math.hypot(coords[i].x - coords[i - 1].x, coords[i].y - coords[i - 1].y));
-    const speedRatio = clamp(vFwd[i - 1] / Math.max(topSpeedMs, 1), 0, 1);
-    const accelMs2 = Math.max(0.8, 3.8 * (1 - 0.65 * speedRatio * speedRatio));
+    const accelMs2 = lookupAccelMs2(vFwd[i - 1] * 3.6);
     const vNext = Math.sqrt(vFwd[i - 1] * vFwd[i - 1] + 2 * accelMs2 * ds);
     vFwd[i] = Math.min(vLimit[i], vNext);
   }
@@ -452,6 +575,11 @@ function solveGeometricAiLine(
     const brake = braking ? clamp((-longG / Math.max(0.4, session.sessionBrakeLimitG)) * 100, 10, 100) : 0;
     const state: DriverState = braking ? 'braking' : longG > 0.03 ? 'throttle' : 'coasting';
 
+    const rLocal = circumradius(
+      coords[Math.max(0, i - curSpan)],
+      coords[i],
+      coords[Math.min(n - 1, i + curSpan)],
+    );
     points.push({
       s: spine[i].s,
       x: coords[i].x,
@@ -462,11 +590,7 @@ function solveGeometricAiLine(
       throttle,
       brake,
       longG,
-      latG: clamp((vFinal[i] * vFinal[i]) / Math.max(4, circumradius(
-        coords[Math.max(0, i - 2)],
-        coords[i],
-        coords[Math.min(n - 1, i + 2)],
-      )) / 9.81 * insideSign, -2.5, 2.5),
+      latG: clamp(((vFinal[i] * vFinal[i]) / Math.max(4, rLocal) / 9.81) * insideSign, -2.5, 2.5),
       state,
       t,
     });
@@ -479,7 +603,7 @@ function solveGeometricAiLine(
     minSpeedKmh: Math.min(...cornerPts.map((p) => p.speedKmh)),
     entrySpeedKmh: points[entryIdx]?.speedKmh ?? points[0].speedKmh,
     exitSpeedKmh: points[exitIdx]?.speedKmh ?? points[n - 1].speedKmh,
-    apexRadiusM: computeApexRadius(points, apexIdx),
+    apexRadiusM: computeMinCornerRadius(points, entryIdx, exitIdx),
     pace01: 0,
     rank: 0,
     points,
@@ -610,7 +734,7 @@ export function buildCornerLineAnalysis(
 
   let realLaps: ProjectedLapLine[] = [];
   for (const lap of pool) {
-    const proj = projectLapOntoSpine(lap, rawSpine, insideSign, entryIdx, apexIdx, exitIdx);
+    const proj = projectLapOntoSpine(lap, rawSpine, insideSign, entryIdx, exitIdx);
     if (proj) realLaps.push(proj);
   }
 
@@ -623,7 +747,6 @@ export function buildCornerLineAnalysis(
         false,
         session.referenceLapNumber > 0 ? session.referenceLapNumber : session.bestLapNumber,
         entryIdx,
-        apexIdx,
         exitIdx,
       ),
     ];
@@ -636,7 +759,6 @@ export function buildCornerLineAnalysis(
           true,
           session.targetLapNumber,
           entryIdx,
-          apexIdx,
           exitIdx,
         ),
       );
@@ -753,10 +875,9 @@ export function buildCornerLineAnalysis(
     insideSign,
     trackWidthM,
     entryIdx,
-    apexIdx,
     exitIdx,
     session,
-    Math.max(bestReal.points[0].speedKmh, bestReal.entrySpeedKmh),
+    bestReal,
   );
 
   // Choose sensible defaults: Corner Fastest Real Lap vs Current Target Lap (or slowest if same)

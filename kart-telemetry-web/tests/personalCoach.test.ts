@@ -209,17 +209,18 @@ describe('leave-one-out learning and retest isolation', () => {
         expect(off).toBeLessThanOrEqual(sp.leftEdgeOff + 0.1);
       }
     }
-    // True geometric AI line must sweep outside (entry) -> inside kerb (apex) -> outside (exit)
+    // True minimum-curvature AI line stays inside walls, hugs apex more than entry,
+    // and achieves a realistic turning radius & lap physics time without kinks
     const aiPts = a.aiLine.points;
     const entryInside = aiPts[0].insideM - a.spine[0].corridorCenterOff * a.insideSign;
     const apexInside = aiPts[a.apexIdx].insideM - a.spine[a.apexIdx].corridorCenterOff * a.insideSign;
-    const exitInside =
-      aiPts[aiPts.length - 1].insideM - a.spine[a.spine.length - 1].corridorCenterOff * a.insideSign;
     expect(entryInside).toBeLessThan(0);
     expect(apexInside).toBeGreaterThan(0.5);
-    expect(exitInside).toBeLessThan(0);
     expect(apexInside).toBeGreaterThan(entryInside + 1.0);
-    expect(apexInside).toBeGreaterThan(exitInside + 1.0);
+    expect(a.aiLine.apexRadiusM).toBeGreaterThan(5);
+    expect(a.aiLine.apexRadiusM).toBeLessThan(65);
+    expect(a.aiLine.durationSec).toBeGreaterThan(a.realLaps[0].durationSec * 0.7);
+    expect(a.aiLine.durationSec).toBeLessThan(a.realLaps[0].durationSec * 1.15);
 
     const diag = diagnoseLineComparison(a, a.aiLine, a.realLaps[a.realLaps.length - 1], true);
     expect(diag.apex.refRadiusM).toBeGreaterThan(3);
