@@ -457,9 +457,10 @@ export function CoachLineSimulator({ session, corner }: Props) {
     setExportMsg('');
   }, [corner.id, mode]);
 
-  // Animation loop
+  // Animation loop (skip infinite RAF spinning if canvas 2D context is unavailable, e.g. headless tests)
   useEffect(() => {
     if (!playing || !sim) return;
+    if (!canvasRef.current?.getContext('2d')) return;
     let raf = 0;
     let last = performance.now();
     const tick = (now: number) => {

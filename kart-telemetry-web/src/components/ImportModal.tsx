@@ -34,9 +34,11 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
     if (!el) return;
     if (open && !el.open) {
       setError('');
-      el.showModal();
+      if (typeof el.showModal === 'function') el.showModal();
+      else el.setAttribute('open', '');
     } else if (!open && el.open) {
-      el.close();
+      if (typeof el.close === 'function') el.close();
+      else el.removeAttribute('open');
     }
   }, [open]);
 
