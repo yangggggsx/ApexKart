@@ -1806,7 +1806,6 @@ footer {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
   flex-shrink: 0;
 }
 .channel-toggle {

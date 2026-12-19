@@ -216,19 +216,27 @@ export function TelemetryDesk({
       <section className="instrument scope">
         <div className="instrument-head">
           <h2>遥测曲线</h2>
-          <div className="trace-key">
-            <span className="sky">
-              <i />
-              {label(s.referenceLapNumber)} 基准
-            </span>
-            <span className="amber">
-              <i />
-              {label(s.targetLapNumber)} 分析
-            </span>
-            <label title="显示模拟速度线">
-              <input type="checkbox" checked={ideal} onChange={(e) => setIdeal(e.target.checked)} />
-              模拟速度
-            </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="channel-toggles" role="group" aria-label="显示图表">
+              {channelOptions.map((ch) => {
+                const checked = channels.includes(ch.id);
+                return (
+                  <label
+                    key={ch.id}
+                    className={'channel-toggle' + (checked ? ' is-on' : '')}
+                    title={checked && channels.length === 1 ? '至少保留 1 张图表' : undefined}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={checked && channels.length === 1}
+                      onChange={() => toggleChannel(ch.id)}
+                    />
+                    <span>{ch.label}</span>
+                  </label>
+                );
+              })}
+            </div>
             <button
               className="icon-btn"
               onClick={() => expand(!expanded)}
@@ -239,7 +247,7 @@ export function TelemetryDesk({
             </button>
           </div>
         </div>
-        <div className="sector-switch" aria-label="弯道与曲线筛选">
+        <div className="sector-switch" aria-label="弯道放大与图例">
           <button aria-pressed={!focus} onClick={() => setFocus(null)}>
             全圈
           </button>
@@ -253,25 +261,19 @@ export function TelemetryDesk({
               {c.id}
             </button>
           ))}
-          <div className="channel-toggles" role="group" aria-label="显示图表">
-            {channelOptions.map((ch) => {
-              const checked = channels.includes(ch.id);
-              return (
-                <label
-                  key={ch.id}
-                  className={'channel-toggle' + (checked ? ' is-on' : '')}
-                  title={checked && channels.length === 1 ? '至少保留 1 张图表' : undefined}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={checked && channels.length === 1}
-                    onChange={() => toggleChannel(ch.id)}
-                  />
-                  <span>{ch.label}</span>
-                </label>
-              );
-            })}
+          <div className="trace-key ml-auto">
+            <span className="sky">
+              <i />
+              {label(s.referenceLapNumber)} 基准
+            </span>
+            <span className="amber">
+              <i />
+              {label(s.targetLapNumber)} 分析
+            </span>
+            <label title="显示模拟速度线">
+              <input type="checkbox" checked={ideal} onChange={(e) => setIdeal(e.target.checked)} />
+              模拟速度
+            </label>
           </div>
         </div>
         <div className="chart-area">
