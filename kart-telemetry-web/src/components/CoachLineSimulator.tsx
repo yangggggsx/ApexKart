@@ -157,15 +157,12 @@ function renderSimulatorFrame(
   timeSec: number,
 ) {
   const scaleUi = w / 960;
-  // Background
-  const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, '#0b1019');
-  bg.addColorStop(1, '#070a10');
-  ctx.fillStyle = bg;
+  // Pure Black Background
+  ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle grid
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.05)';
+  // Subtle architectural grid
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
   ctx.lineWidth = 1;
   const step = 48 * scaleUi;
   for (let gx = 0; gx < w; gx += step) {

@@ -28,6 +28,15 @@ import { ParseOptions } from './telemetry/types';
 
 type ActiveTab = 'history' | 'telemetry' | 'review' | 'coach' | 'video';
 
+export const fontPresets = [
+  { id: 'inter', label: '字体 A · Inter 极简' },
+  { id: 'plex', label: '字体 B · IBM Plex 工业' },
+  { id: 'barlow', label: '字体 C · Barlow F1计时' },
+  { id: 'dm', label: '字体 D · DM Sans 现代' },
+  { id: 'system', label: '字体 E · 苹果原生 SF' },
+] as const;
+export type FontPresetId = (typeof fontPresets)[number]['id'];
+
 const tabs = [
   { id: 'telemetry', short: '遥测', label: '遥测工作台' },
   { id: 'review', short: '分析', label: '弯道分析' },
@@ -82,6 +91,23 @@ export default function App() {
     setActiveTab(video ? 'video' : 'telemetry');
   };
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [fontPreset, setFontPreset] = useState<FontPresetId>(() => {
+    try {
+      const saved = localStorage.getItem('apexkart.font') as FontPresetId | null;
+      if (saved && fontPresets.some((f) => f.id === saved)) return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'inter';
+  });
+  const updateFont = (next: FontPresetId) => {
+    setFontPreset(next);
+    try {
+      localStorage.setItem('apexkart.font', next);
+    } catch {
+      /* ignore */
+    }
+  };
   const [region, setRegion] = useState<{ start: number; end: number; name: string }>();
   const [track, setTrack] = useState<TrackModel>();
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
@@ -281,6 +307,7 @@ export default function App() {
         }
       }}
       className="apex min-h-screen"
+      data-font={fontPreset}
     >
       <header className="topline">
         <div className="mast">
@@ -367,6 +394,19 @@ export default function App() {
               </div>
             </div>
             <div className="session-tools">
+              <select
+                aria-label="切换界面字体"
+                className="session-switcher"
+                value={fontPreset}
+                onChange={(e) => updateFont(e.target.value as FontPresetId)}
+                title="实时试调界面与数字字体"
+              >
+                {fontPresets.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
                 className="ghost"
@@ -439,6 +479,8 @@ export default function App() {
             }}
             detectedCoordFormat={analytics?.detectedCoordFormat}
             onDownloadSampleVbo={handleDownloadSampleVbo}
+            fontPreset={fontPreset}
+            onChangeFont={updateFont}
           />
         ) : null}
         {activeTab !== 'history' && (library.busy || library.canUpdate) && (
@@ -542,6 +584,7 @@ export default function App() {
             )}
             {activeTab === 'telemetry' && (
               <TelemetryDesk
+                key={fontPreset}
                 session={analytics}
                 activeS={activeS}
                 hover={setActiveS}

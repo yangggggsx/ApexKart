@@ -18,6 +18,7 @@ import { edit, remove, renameCourse } from './storage';
 import { reopen, type Loaded } from './useArchive';
 import { Trend, Delta, seconds } from './Trend';
 import type { ParseOptions, VboCoordFormat } from '../telemetry/types';
+import { fontPresets, type FontPresetId } from '../App';
 
 type Props = {
   data: Catalog;
@@ -30,6 +31,8 @@ type Props = {
   onChangeParseOptions?: (next: ParseOptions) => void;
   detectedCoordFormat?: string;
   onDownloadSampleVbo?: () => void;
+  fontPreset?: FontPresetId;
+  onChangeFont?: (next: FontPresetId) => void;
 };
 type Action = (fn: () => Promise<string>) => void;
 
@@ -52,6 +55,8 @@ export function History({
   onChangeParseOptions,
   detectedCoordFormat,
   onDownloadSampleVbo,
+  fontPreset,
+  onChangeFont,
 }: Props) {
   const [courseId, setCourse] = useState(current?.trackId);
   const [showAllCourses, setShowAllCourses] = useState(false);
@@ -258,6 +263,21 @@ export function History({
             <span className="text-xs font-normal text-slate-400">VBO 坐标编码与导入选项</span>
           </summary>
           <div className="mt-4 flex flex-wrap items-end gap-4">
+            {fontPreset && onChangeFont && (
+              <label className="min-w-[200px] flex-1">
+                界面与数字字体
+                <select
+                  value={fontPreset}
+                  onChange={(e) => onChangeFont(e.target.value as FontPresetId)}
+                >
+                  {fontPresets.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="min-w-[200px] flex-1">
               VBO 坐标编码
               <select

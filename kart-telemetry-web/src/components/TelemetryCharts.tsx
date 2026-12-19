@@ -99,27 +99,27 @@ export function TelemetryCharts({
         ctx.fillRect(sx - len - 15, mid - 1, 10, 2);
         sx -= len + 30;
       }
-      ctx.fillStyle = '#131518';
+      ctx.fillStyle = '#000000';
       ctx.fillRect(left, y0, width, y1 - y0);
       for (const c of corners) {
         const from = x(Math.max(start, c.entryS)),
           to = x(Math.min(end, c.exitS));
         if (to <= from) continue;
-        ctx.fillStyle = c === turn ? '#efb1640b' : '#9caec20a';
+        ctx.fillStyle = c === turn ? 'rgba(245, 158, 11, 0.08)' : 'rgba(255, 255, 255, 0.03)';
         ctx.fillRect(from, y0, to - from, y1 - y0);
       }
       for (let k = 0; k <= ticks; k++) {
         const px = left + (width * k) / ticks;
-        ctx.fillStyle = '#252c3588';
+        ctx.fillStyle = '#181818';
         ctx.fillRect(Math.round(px), y0, 1, y1 - y0);
       }
       ctx.textAlign = 'right';
       ctx.font = '500 ' + (narrow ? 10 : 11.5) + 'px ' + numbers;
       for (const v of levels) {
         const py = y(v);
-        ctx.fillStyle = v === 0 ? '#434c58' : '#292f38';
+        ctx.fillStyle = v === 0 ? '#333333' : '#1b1b1b';
         ctx.fillRect(left, Math.round(py), width, 1);
-        ctx.fillStyle = '#939eae';
+        ctx.fillStyle = '#888888';
         ctx.fillText(format(v), left - 8, py);
       }
       ctx.save();
