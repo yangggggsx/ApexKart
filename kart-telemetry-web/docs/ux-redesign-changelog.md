@@ -46,7 +46,8 @@
 | `v33-full-lap-weight-transfer` | `2c4d735` | **第二十五轮全圈闭环连续 AI 赛车线 + 横向重心转移动力学 + 连弯衔接视角**：彻底淘汰孤立单弯切片优化；新建 `fullLapLineSolver.ts` 在整条 360° 闭环赛道上联合优化最小曲率（`L2+L4`）与**曲率变化率 `(dκ/ds)²`（横向重心转移平顺度）**，叠加全部已保存弯道真实边界并施加**横向重心转移速率上限（`lateralJerkLimitGps`）**；新增「连看下弯（如 T3–T4）」按钮与实时重心转移/全圈连续 AI 圈速显示 |
 | `v34-tum-ggv-decomposition` | `b2efba8` | **第二十六轮 TUMFTM GGV 外包络标定 + 「改走线 vs 改操作」双维收益拆分**：按 TUMFTM `calc_vel_profile` 开源标准修正出弯动力公式（去除误把发动机功率腰斩 80% 的双重衰减）、改用每节独立标定的 `0.3s P97` GGV 外包络与局部弯道抓地感知，严格满足「全圈最优 ≤ 同线物理极限 ≤ 本场实测 PB」；并在 AI 教练中逐弯诚实拆分「纯改走线空间」与「操作/节奏空间」 |
 | `v35-asymptotic-power-drag` | `e319e1c` | **第二十七轮连续功率-气动阻力纵向方程 + 彻底消除直道平顶极速墙**：将离散折线加速表与强行截断直道速度的 `topSpeedKmh` 硬天花板替换为每节实测拟合的光滑连续物理方程 $a(v) = (P/m)/\sqrt{v^2 + v_{\text{knee}}^2} - c_0 - c_d v^2$；直道接近极速时呈真实渐近下弯曲率、超平衡速自然气动减速，彻底消除模拟速度曲线末尾的生硬折角与水平平台 |
-| `v36-ols-accel-smooth-transitions` | *(最新)* | **第二十八轮直道 OLS 无偏斜率辨识 + 物理踏板过渡平滑**：改用 `0.7s` 最小二乘速度斜率（OLS `P85`）替代带 GPS 微分噪声的 `0.35s P96` 加速统计（彻底解决「模拟加速比真车快太多」与极速外推过高）；新增 `σ=0.16s` 时域踏板/车身俯仰过渡滤波与 `2.0m` 高斯曲率滤波，彻底消除刹车点 `/\` 尖角、弯心 `\/` 死折角与高速段假 V 形深坑 |
+| `v36-ols-accel-smooth-transitions` | `8a6c59b` | **第二十八轮直道 OLS 无偏斜率辨识 + 物理踏板过渡平滑**：改用 `0.7s` 最小二乘速度斜率（OLS `P85`）替代带 GPS 微分噪声的 `0.35s P96` 加速统计（彻底解决「模拟加速比真车快太多」与极速外推过高）；新增 `σ=0.16s` 时域踏板/车身俯仰过渡滤波与 `2.0m` 高斯曲率滤波，彻底消除刹车点 `/\` 尖角、弯心 `\/` 死折角与高速段假 V 形深坑 |
+| `v37-kart-clutch-u-valley` | *(最新)* | **第二十九轮卡丁车离心离合器动力滞后 + 硬后轴弯中拖滞（真实发卡弯 U 型谷）**：结合 270cc 四冲程卡丁车离心离合器接合惯性与无差速硬后轴侧偏拖滞物理机理，每节从实测弯心出弯自动辨识 **动力响应时间常数 $\tau_{\text{pickup}}$** 与 **非线性弯中拖滞系数 $c_{\text{scrub}}$**，并在三大求解器中引入刹车后飞轮/离合器一阶建压回升状态，将发卡弯尖锐 V 谷还原为贴合真车手感的 U 型谷 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 
@@ -353,6 +354,14 @@ git reset --hard v3-video-studio-calibration
 - **修改文件**：`src/telemetry/vehicleDynamics.ts`、`src/telemetry/physicsLimitSolver.ts`、`src/telemetry/fullLapLineSolver.ts`、`src/telemetry/cornerLineModel.ts`、`tests/analysis.test.ts`
 - **根治「模拟加速比实车快太多」**：原先对 10 Hz `0.35s` 均值 `longG` 取 `P96` 会把 GPS 微分尖峰噪声叠加进发动机推力曲线（虚增 `+0.06–0.09g` 假马力），且外推气动极速上限偏宽（`1.24×`）。现改用 **`0.7s` 最小二乘速度线性斜率（OLS）+ `P85`** 直接从多普勒 GPS 车速拟合直道加速度（将微分噪声压低 10 倍以上），并将气动平衡极速约束在 `[1.012×, 1.09×]` 实测极速的真实物理区间内，使直道斜率与实车高度贴合。
 - **彻底消除锯齿 `/\` 尖顶与 `\/` 死折角**：在 QSS 前向/后向求解后统一引入 `smoothVelocityProfileTimeDomain`（`σ = 0.16s` 时域高斯踏板切换与车身俯仰过渡滤波，并严格守住弯心抓地天花板），将瞬间从全油跳到满刹的尖锐三角形圆化为真实的收油-建压弧线与顺滑弯心 U 型谷；同时对参考曲率与 `dκ/ds` 引入 `2.0m` 物理高斯平滑，消除高速段 GPS 抖动引发的假 V 形急刹深坑。
+
+### 29. 第二十九轮卡丁车离心离合器动力响应与硬后轴弯中拖滞（`v37`）
+- **修改文件**：`src/telemetry/vehicleDynamics.ts`、`src/telemetry/physicsLimitSolver.ts`、`src/telemetry/fullLapLineSolver.ts`、`src/telemetry/cornerLineModel.ts`、`src/components/CoachLineSimulator.tsx`、`tests/analysis.test.ts`
+- **重刹后离心离合器 / 飞轮动力回升滞后（`powerPickupLagSec`）**：
+  - 结合单档四冲程卡丁车（如 GX270 离心离合器 + 重飞轮）重刹后转速跌落、开油后离合蹄块滑磨咬合与曲轴惯量拉升转速的真实机理，直接从本节所有有效刹车发卡弯出弯实测反算最快 20% 干净出弯的一阶响应时间常数 $\tau_{\text{pickup}} \in [0.14\text{s}, 0.42\text{s}]$。
+  - 在 3 遍循环前向/后向求解中追踪动力咬合状态 `driveFrac`：重刹（`decelG > 0.22g`）期间衰减至离合怠速下限，出弯开油后按 $1 - (1 - \text{driveFrac})e^{-\Delta t/\tau_{\text{pickup}}}$ 平滑拉升，避免弯心瞬间满推力弹射成尖 V 谷。
+- **无差速硬后轴非线性侧偏拖滞（`cornerScrubCoeff`）**：
+  - 从本节高横 G（`0.65–0.96` 抓地占比）弯中加速实测反算非线性拖滞 $a_{\text{scrub}} = c_{\text{scrub}} (a_y / a_{y,\max})^2 a_{y,\max}$：直道与轻弯几乎为零，急发卡弯高横 G 旋转段与回油稳速平衡，自然形成平缓贴合实车的 **U 型弯心谷底**，且在「车辆动力学模型」白盒面板同步透明展示。
 
 ---
 

@@ -543,43 +543,56 @@ function solveGeometricAiLine(
     vLimit[i] = vEst;
   }
 
-  // Forward traction pass (Friction Ellipse + Monotonic Engine Power-Drag + Jerk Limit)
-  const vFwd = vLimit.slice();
-  vFwd[0] = Math.min(vLimit[0], Math.max(4.5, bestRealLap.points[0].speedKmh / 3.6));
-  let prevAccelG = 0;
-  for (let i = 1; i < n; i++) {
-    const ds = Math.max(0.2, Math.hypot(coords[i].x - coords[i - 1].x, coords[i].y - coords[i - 1].y));
-    const curV = vFwd[i - 1];
-    const dt = ds / Math.max(2, curV);
-    const latUsedG = (curV * curV) / Math.max(3, localRadii[i - 1]) / G_ACCEL;
-    const { accelG } = availableAccelG(model, curV * 3.6, latUsedG);
-    const limAccelG =
-      accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
-    const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
-    if (vFwd[i] > vNext) {
-      vFwd[i] = vNext;
-      prevAccelG = Math.max(0, limAccelG);
-    } else {
-      prevAccelG = Math.max(0, (vFwd[i] * vFwd[i] - curV * curV) / (2 * ds * G_ACCEL));
-    }
-  }
+  // 2-pass Forward-Backward with Friction Ellipse + Power-Drag + Centrifugal-Clutch Pickup Lag
+  const vFinal = vLimit.slice();
+  vFinal[0] = Math.min(vLimit[0], Math.max(4.5, bestRealLap.points[0].speedKmh / 3.6));
+  const tauPickup = Math.max(0.1, model.powerPickupLagSec);
+  for (let pass = 0; pass < 2; pass++) {
+    let prevAccelG = 0;
+    let driveFrac = 1;
+    for (let i = 1; i < n; i++) {
+      const ds = Math.max(0.2, Math.hypot(coords[i].x - coords[i - 1].x, coords[i].y - coords[i - 1].y));
+      const curV = vFinal[i - 1];
+      const curKmh = curV * 3.6;
+      const dt = ds / Math.max(2, curV);
+      const latUsedG = (curV * curV) / Math.max(3, localRadii[i - 1]) / G_ACCEL;
 
-  // Backward trail-braking pass (strict Friction Ellipse + Brake Jerk Limit)
-  const vFinal = vFwd.slice();
-  let prevBrakeG = 0;
-  for (let i = n - 2; i >= 0; i--) {
-    const ds = Math.max(0.2, Math.hypot(coords[i + 1].x - coords[i].x, coords[i + 1].y - coords[i].y));
-    const nextV = vFinal[i + 1];
-    const dt = ds / Math.max(2, nextV);
-    const latUsedG = (nextV * nextV) / Math.max(3, localRadii[i]) / G_ACCEL;
-    const { brakeG } = availableBrakeG(model, nextV * 3.6, latUsedG);
-    const limBrakeG = Math.min(brakeG, prevBrakeG + model.brakeJerkLimitGps * dt);
-    const vPrev = Math.sqrt(nextV * nextV + 2 * limBrakeG * G_ACCEL * ds);
-    if (vFinal[i] > vPrev) {
-      vFinal[i] = vPrev;
-      prevBrakeG = limBrakeG;
-    } else {
-      prevBrakeG = Math.max(0, (vFinal[i] * vFinal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
+      const existingDecelG =
+        vFinal[i] < curV ? (curV * curV - vFinal[i] * vFinal[i]) / (2 * ds * G_ACCEL) : 0;
+      if (pass > 0 && existingDecelG > 0.22) {
+        driveFrac = 0.15 + (driveFrac - 0.15) * Math.exp(-dt / 0.18);
+      } else {
+        driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
+      }
+
+      const { accelG } = availableAccelG(model, curKmh, latUsedG, pass > 0 ? driveFrac : 1);
+      const limAccelG =
+        accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
+      const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
+      if (vFinal[i] > vNext) {
+        vFinal[i] = vNext;
+        prevAccelG = Math.max(0, limAccelG);
+      } else {
+        prevAccelG = Math.max(0, (vFinal[i] * vFinal[i] - curV * curV) / (2 * ds * G_ACCEL));
+      }
+    }
+
+    // Backward trail-braking pass (strict Friction Ellipse + Brake Jerk Limit)
+    let prevBrakeG = 0;
+    for (let i = n - 2; i >= 0; i--) {
+      const ds = Math.max(0.2, Math.hypot(coords[i + 1].x - coords[i].x, coords[i + 1].y - coords[i].y));
+      const nextV = vFinal[i + 1];
+      const dt = ds / Math.max(2, nextV);
+      const latUsedG = (nextV * nextV) / Math.max(3, localRadii[i]) / G_ACCEL;
+      const { brakeG } = availableBrakeG(model, nextV * 3.6, latUsedG);
+      const limBrakeG = Math.min(brakeG, prevBrakeG + model.brakeJerkLimitGps * dt);
+      const vPrev = Math.sqrt(nextV * nextV + 2 * limBrakeG * G_ACCEL * ds);
+      if (vFinal[i] > vPrev) {
+        vFinal[i] = vPrev;
+        prevBrakeG = limBrakeG;
+      } else {
+        prevBrakeG = Math.max(0, (vFinal[i] * vFinal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
+      }
     }
   }
 

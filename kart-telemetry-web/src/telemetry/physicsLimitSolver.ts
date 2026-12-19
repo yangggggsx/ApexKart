@@ -93,6 +93,8 @@ export function solvePhysicsLimitLap(params: {
     aeroDragCoeff: 0.0024,
     topSpeedKmh: sessionTopSpeedKmh,
     terminalSpeedKmh: sessionTopSpeedKmh * 1.06,
+    powerPickupLagSec: 0.34,
+    cornerScrubCoeff: 0.075,
     accelCurve: accelEnvelope.map((b) => ({ ...b, count: 10 })),
     sampleCounts: { steadyCornerSamples: 20, steadyBrakeSamples: 10, steadyAccelSamples: 20 },
     gripSource: '0.4s 稳态 P93',
@@ -181,12 +183,15 @@ export function solvePhysicsLimitLap(params: {
     (alignedPoints[n - 1].pbDistance - alignedPoints[0].pbDistance) / Math.max(1, n - 1),
   );
 
-  // Cyclic 2-pass Forward-Backward solver with strict Friction Ellipse + smooth Power-Drag + Jerk limits
+  // Cyclic 3-pass Forward-Backward solver with Friction Ellipse + Power-Drag + Centrifugal-Clutch Pickup Lag
+  // Pass 0 carves braking zones; Pass 1-2 apply post-braking engine/clutch spool dynamics (creating realistic U-valleys).
   const vIdeal = vCapMs.slice();
   let prevAccelG = Math.max(0, model.accelCurve[0]?.maxLongG ?? 0.2);
   let prevBrakeG = 0;
-  for (let pass = 0; pass < 2; pass++) {
-    // Forward pass: smooth power-drag acceleration intersected with tire traction ellipse + jerk limit
+  let driveFrac = 1;
+  const tauPickup = Math.max(0.1, model.powerPickupLagSec);
+  for (let pass = 0; pass < 3; pass++) {
+    // Forward pass: smooth power-drag acceleration + clutch/flywheel spool lag + solid-axle corner scrub
     for (let i = 0; i < n; i++) {
       const next = (i + 1) % n;
       const ds =
@@ -198,8 +203,23 @@ export function solvePhysicsLimitLap(params: {
       const curKmh = curV * 3.6;
       const dt = ds / Math.max(2, curV);
       const latUsedG = (curV * curV * absK[i]) / G_ACCEL;
-      const { accelG } = availableAccelG(model, curKmh, latUsedG);
-      // Enforce physical throttle-pickup slew rate on positive acceleration; allow natural aero-drag bleed if accelG < 0
+
+      // Track engine/clutch spool state across braking -> apex -> exit transitions (no double-counting with scrub)
+      const nextExistingV = vIdeal[next];
+      const existingDecelG =
+        nextExistingV < curV
+          ? (curV * curV - nextExistingV * nextExistingV) / (2 * ds * G_ACCEL)
+          : 0;
+      if (pass > 0 && existingDecelG > 0.22) {
+        // Off-throttle heavy braking drops engine RPM / disengages centrifugal clutch toward idle engagement floor
+        driveFrac = 0.15 + (driveFrac - 0.15) * Math.exp(-dt / 0.18);
+      } else {
+        // As braking ends, engine flywheel & centrifugal clutch spool smoothly back to 100% drive over tauPickup
+        driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
+      }
+
+      const { accelG } = availableAccelG(model, curKmh, latUsedG, pass > 0 ? driveFrac : 1);
+      // Enforce physical throttle-pickup slew rate on positive acceleration; allow natural drag bleed if accelG < 0
       const limitedAccelG =
         accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
       const vNextMax = Math.sqrt(Math.max(1, curV * curV + 2 * limitedAccelG * G_ACCEL * ds));

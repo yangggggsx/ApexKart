@@ -1842,6 +1842,12 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 </strong>
               </div>
               <div className="vm-card">
+                <small>出弯动力响应 / 硬轴拖滞</small>
+                <strong className="text-amber-300">
+                  τ={vm.powerPickupLagSec.toFixed(2)}s · {(vm.cornerScrubCoeff * 100).toFixed(1)}%
+                </strong>
+              </div>
+              <div className="vm-card">
                 <small>左弯 / 右弯稳态抓地</small>
                 <strong>
                   {vm.leftLatGripG.toFixed(2)} / {vm.rightLatGripG.toFixed(2)} g

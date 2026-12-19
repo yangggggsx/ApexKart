@@ -44,6 +44,10 @@ export interface VehicleDynamicsModel {
   topSpeedKmh: number;
   /** Physical aerodynamic equilibrium terminal velocity where a_net(v) = 0 (km/h) */
   terminalSpeedKmh: number;
+  /** Post-braking engine flywheel / centrifugal-clutch power pickup lag time constant (s) */
+  powerPickupLagSec: number;
+  /** Solid-rear-axle / tire slip-angle cornering scrub drag coefficient at 100% lateral load */
+  cornerScrubCoeff: number;
   /** Strictly monotonic, noise-filtered straight-line acceleration curve a_engine(v) */
   accelCurve: AccelPoint[];
   /** Diagnostic sample counts for transparency */
@@ -356,6 +360,7 @@ export function availableAccelG(
   model: VehicleDynamicsModel,
   speedKmh: number,
   absLatG: number,
+  driveSpoolFrac = 1,
 ): { accelG: number; latUsageRatio: number } {
   const latMax = Math.max(0.45, lateralGripAtSpeed(model, speedKmh));
   const uy = clamp(absLatG / latMax, 0, 1);
@@ -363,12 +368,16 @@ export function availableAccelG(
   const rem = Math.pow(Math.max(0, 1 - Math.pow(uy, p)), 1 / p);
   const tireTractionG = Math.max(0.4, model.steadyLatGripG * 0.72) * rem;
   const engineG = engineAccelAtSpeedG(model, speedKmh);
-  // Mild physical tire slip-angle induced drag (~0.025 * |ay|, ~0.025g at 1g cornering)
-  const inducedCornerDragG = 0.025 * Math.min(absLatG, latMax);
-  const netEngineG = engineG - inducedCornerDragG;
-  // When drag exceeds engine thrust (e.g., above aerodynamic terminal speed or high-speed kink scrub),
-  // allow gentle natural aerodynamic deceleration instead of freezing flat at 0.
-  const accelG = netEngineG >= 0 ? Math.min(tireTractionG, netEngineG) : Math.max(-0.12, netEngineG);
+  // Scale positive drive thrust by engine/centrifugal-clutch spool state (0..1)
+  const spooledEngineG = engineG >= 0 ? engineG * clamp(driveSpoolFrac, 0, 1) : engineG;
+  // Nonlinear solid-rear-axle bind & tire slip-angle cornering scrub: ~ c_scrub * (ay/ay_max)^2 * ay_max
+  // Negligible on straights/mild bends; holds apex speed near flat (U-valley bottom) while rotating hard,
+  // without artificially braking the kart below v_min after the apex (maintenance throttle balances scrub).
+  const inducedCornerDragG = model.cornerScrubCoeff * uy * uy * latMax;
+  const netEngineG =
+    engineG >= 0 ? Math.max(0, spooledEngineG - inducedCornerDragG) : engineG - inducedCornerDragG;
+  // Above terminal velocity (engineG < 0), allow natural aerodynamic deceleration instead of freezing flat.
+  const accelG = netEngineG >= 0 ? Math.min(tireTractionG, netEngineG) : Math.max(-0.14, netEngineG);
   return {
     accelG,
     latUsageRatio: uy,
@@ -398,6 +407,8 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
       aeroDragCoeff: 0.0024,
       topSpeedKmh: 78,
       terminalSpeedKmh: 82.5,
+      powerPickupLagSec: 0.36,
+      cornerScrubCoeff: 0.085,
       accelCurve: [
         { speedKmh: 25, maxLongG: 0.31, count: 0 },
         { speedKmh: 35, maxLongG: 0.25, count: 0 },
@@ -690,6 +701,75 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   const lateralJerkLimitGps =
     latJerks.length >= 10 ? clamp(percentile(latJerks, 0.96), 4.0, 10.5) : 6.5;
 
+  // 6. Measure post-braking engine/centrifugal-clutch power-pickup lag (tau_pickup) directly from hairpin exits
+  const pickupTimes: number[] = [];
+  for (let i = 3; i < samples.length - 5; i++) {
+    const v = samples[i].speedKmh;
+    if (v > topSpeedKmh * 0.78) continue;
+    // Detect local apex minimum speed
+    if (v > samples[i - 1].speedKmh || v > samples[i + 1].speedKmh) continue;
+    // Verify real braking occurred within the prior 1.3s of the same lap
+    let hadBrake = false;
+    for (let k = i - 1; k >= 0; k--) {
+      const dtBack = samples[i].time - samples[k].time;
+      if (dtBack < 0 || dtBack > 1.3) break;
+      if (susLongG[k] < -0.22) {
+        hadBrake = true;
+        break;
+      }
+    }
+    if (!hadBrake) continue;
+    // Measure time from apex until sustained acceleration reaches 68% of straight engine thrust at that speed
+    for (let j = i + 1; j < samples.length; j++) {
+      const dtFwd = samples[j].time - samples[i].time;
+      if (dtFwd < 0 || dtFwd > 1.8) break;
+      const straightG =
+        physicalStraightAccelMs2(
+          effectivePowerWPerKg,
+          powerKneeSpeedMs,
+          rollingDragMs2,
+          aeroDragCoeff,
+          samples[j].speedKmh / 3.6,
+        ) / G_ACCEL;
+      if (straightG > 0.05 && susLongG[j] >= Math.max(0.055, straightG * 0.68)) {
+        if (dtFwd >= 0.14) pickupTimes.push(dtFwd);
+        break;
+      }
+    }
+  }
+  pickupTimes.sort((a, b) => a - b);
+  // Use P20 (fastest clean exits) so late-throttle mistakes don't inflate mechanical clutch lag,
+  // while faithfully capturing the kart's true physical flywheel/clutch engagement time constant.
+  const powerPickupLagSec =
+    pickupTimes.length >= 4 ? clamp(percentile(pickupTimes, 0.2) / 1.35, 0.14, 0.42) : 0.28;
+
+  // 7. Measure solid-rear-axle / slip-angle cornering scrub drag from high-lateral-G corner exits
+  const scrubEstimates: number[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    if (enteringBrake[i]) continue;
+    const v = samples[i].speedKmh;
+    if (v < 24 || v > topSpeedKmh * 0.85) continue;
+    const latMax = v < 45 ? lowSpeedLatGripG : highSpeedLatGripG;
+    const uy = Math.abs(susLatG[i]) / Math.max(0.45, latMax);
+    if (uy < 0.65 || uy > 0.96 || susLongG[i] < -0.06) continue;
+    const straightG =
+      physicalStraightAccelMs2(
+        effectivePowerWPerKg,
+        powerKneeSpeedMs,
+        rollingDragMs2,
+        aeroDragCoeff,
+        v / 3.6,
+      ) / G_ACCEL;
+    const deficit = straightG - susLongG[i];
+    if (deficit > 0.01 && deficit < straightG + 0.1) {
+      scrubEstimates.push(deficit / (uy * uy * latMax));
+    }
+  }
+  scrubEstimates.sort((a, b) => a - b);
+  // P30 captures best-executed corner exits (clean jacking, minimal axle bind) without ignoring real scrub
+  const cornerScrubCoeff =
+    scrubEstimates.length >= 8 ? clamp(percentile(scrubEstimates, 0.3), 0.03, 0.085) : 0.06;
+
   return {
     lowSpeedLatGripG,
     highSpeedLatGripG,
@@ -708,6 +788,8 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     aeroDragCoeff,
     topSpeedKmh,
     terminalSpeedKmh,
+    powerPickupLagSec,
+    cornerScrubCoeff,
     accelCurve,
     sampleCounts: {
       steadyCornerSamples: allLat.length,

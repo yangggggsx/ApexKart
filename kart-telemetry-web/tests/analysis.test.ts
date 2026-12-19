@@ -249,4 +249,13 @@ it('identifies a physically monotonic vehicle dynamics model with strict frictio
     if (d2 > maxSecondDiff) maxSecondDiff = d2;
   }
   expect(maxSecondDiff).toBeLessThan(0.65);
+
+  // Kart powertrain pickup lag & solid-axle cornering scrub create realistic U-shaped hairpin valleys
+  expect(vm.powerPickupLagSec).toBeGreaterThanOrEqual(0.14);
+  expect(vm.powerPickupLagSec).toBeLessThanOrEqual(0.45);
+  expect(vm.cornerScrubCoeff).toBeGreaterThanOrEqual(0.03);
+  expect(vm.cornerScrubCoeff).toBeLessThanOrEqual(0.09);
+  const fullClutchExit = availableAccelG(vm, 38, lat55 * 0.75, 1.0).accelG;
+  const spoolingClutchExit = availableAccelG(vm, 38, lat55 * 0.75, 0.35).accelG;
+  expect(spoolingClutchExit).toBeLessThan(fullClutchExit);
 });

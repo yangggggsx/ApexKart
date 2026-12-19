@@ -528,18 +528,33 @@ export function solveFullLapOptimalLine(
       vCapMs[i] = Math.min(topSpeedMs, Math.max(baseCap, pbFloor));
     }
 
-    // Cyclic 2-pass TUMFTM calc_vel_profile Forward-Backward integration
+    // Cyclic 3-pass TUMFTM calc_vel_profile Forward-Backward integration + kart clutch pickup lag
     const vFinal = vCapMs.slice();
     let prevAccelG = model.accelCurve[0]?.maxLongG ?? 0.2;
     let prevBrakeG = 0;
-    for (let pass = 0; pass < 2; pass++) {
+    let driveFrac = 1;
+    const tauPickup = Math.max(0.1, model.powerPickupLagSec);
+    for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < n; i++) {
         const next = wrap(i + 1, n);
         const ds = segDs[i];
         const curV = vFinal[i];
+        const curKmh = curV * 3.6;
         const dt = ds / Math.max(2, curV);
         const latUsedG = (curV * curV * Math.abs(signedK[i])) / G_ACCEL;
-        const { accelG } = availableAccelG(model, curV * 3.6, latUsedG);
+
+        const nextExistingV = vFinal[next];
+        const existingDecelG =
+          nextExistingV < curV
+            ? (curV * curV - nextExistingV * nextExistingV) / (2 * ds * G_ACCEL)
+            : 0;
+        if (pass > 0 && existingDecelG > 0.22) {
+          driveFrac = 0.15 + (driveFrac - 0.15) * Math.exp(-dt / 0.18);
+        } else {
+          driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
+        }
+
+        const { accelG } = availableAccelG(model, curKmh, latUsedG, pass > 0 ? driveFrac : 1);
         const limAccelG =
           accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
         const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
