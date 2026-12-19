@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Flag, Crosshair, Maximize2, Minimize2 } from 'lucide-react';
 import { TelemetryCharts, type TelemetryChannel } from './TelemetryCharts';
 import { TrackMapCanvas } from './TrackMapCanvas';
@@ -7,6 +7,7 @@ import type { AnalysisConfig } from '../telemetry/analyzeSession';
 
 type Props = {
   session: SessionAnalytics;
+  header?: ReactNode;
   overview?: ReactNode;
   activeS: number | null;
   focus: string | null;
@@ -54,6 +55,7 @@ function Legend() {
 
 export function TelemetryDesk({
   session: s,
+  header,
   overview,
   activeS,
   focus,
@@ -70,6 +72,74 @@ export function TelemetryDesk({
     select(id);
   };
   const [expanded, expand] = useState(false);
+  const deskRef = useRef<HTMLDivElement | null>(null);
+  const [railPct, setRailPct] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('apexkart.railPct'));
+      if (Number.isFinite(v) && v >= 24 && v <= 54) return v;
+    } catch {
+      /* ignore */
+    }
+    return 34;
+  });
+  const [mapHeight, setMapHeight] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('apexkart.mapHeight'));
+      if (Number.isFinite(v) && v >= 110 && v <= 420) return v;
+    } catch {
+      /* ignore */
+    }
+    return 190;
+  });
+  const [dragging, setDragging] = useState<'x' | 'y' | null>(null);
+
+  const startDragX = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const rect = deskRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    setDragging('x');
+    let latest = railPct;
+    const onMove = (ev: PointerEvent) => {
+      latest = Math.max(24, Math.min(54, ((ev.clientX - rect.left) / rect.width) * 100));
+      setRailPct(+latest.toFixed(2));
+    };
+    const onUp = () => {
+      setDragging(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      try {
+        localStorage.setItem('apexkart.railPct', String(+latest.toFixed(2)));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startDragY = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = mapHeight;
+    setDragging('y');
+    let latest = startH;
+    const onMove = (ev: PointerEvent) => {
+      latest = Math.max(110, Math.min(420, Math.round(startH + (ev.clientY - startY))));
+      setMapHeight(latest);
+    };
+    const onUp = () => {
+      setDragging(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      try {
+        localStorage.setItem('apexkart.mapHeight', String(latest));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
   const [channels, setChannels] = useState<TelemetryChannel[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('apexkart.channels') ?? 'null');
@@ -102,9 +172,18 @@ export function TelemetryDesk({
     s.alignedPoints.find((p) => p.s >= (activeS ?? turn?.apexS ?? 0)) ?? s.alignedPoints.at(-1)!;
   const cursor = activeS ?? turn?.apexS ?? null;
   const flag = gateMode ? '取消画线' : s.trackResidualM !== null ? '解除模板' : '重设起终点线';
+  const deskStyle = {
+    '--rail-pct': `${railPct}%`,
+    '--map-h': `${mapHeight}px`,
+  } as CSSProperties;
   return (
-    <div className={'desk' + (expanded ? ' is-wide' : '')}>
+    <div
+      ref={deskRef}
+      style={deskStyle}
+      className={'desk' + (expanded ? ' is-wide' : '') + (dragging ? ` is-dragging-${dragging}` : '')}
+    >
       <div className="desk-rail">
+        {header}
         {overview}
         <section className="instrument circuit">
         <div className="instrument-head">
@@ -140,6 +219,22 @@ export function TelemetryDesk({
         </div>
         <Legend />
       </section>
+      <div
+        className="desk-splitter-y"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="拖动调整赛道图与单圈列表高度"
+        title="上下拖动调整赛道图高度（双击重置）"
+        onPointerDown={startDragY}
+        onDoubleClick={() => {
+          setMapHeight(190);
+          try {
+            localStorage.removeItem('apexkart.mapHeight');
+          } catch {
+            /* ignore */
+          }
+        }}
+      />
       <section className="instrument laps">
         <div className="instrument-head">
           <h2>单圈列表</h2>
@@ -223,6 +318,22 @@ export function TelemetryDesk({
         </div>
       </section>
       </div>
+      <div
+        className="desk-splitter-x"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整左右分栏宽度"
+        title="左右拖动调整分栏宽度（双击重置）"
+        onPointerDown={startDragX}
+        onDoubleClick={() => {
+          setRailPct(34);
+          try {
+            localStorage.removeItem('apexkart.railPct');
+          } catch {
+            /* ignore */
+          }
+        }}
+      />
       <div className="desk-stage">
       <section className="instrument scope">
         <div className="instrument-head">

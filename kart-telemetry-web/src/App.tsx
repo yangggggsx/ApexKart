@@ -260,6 +260,77 @@ export default function App() {
     }
   };
 
+  const inlineDeskSession = activeTab === 'telemetry' && !!analytics && !parseError;
+  const sessionBar = (
+    <div className={'session-row' + (inlineDeskSession ? ' is-sidebar' : '')}>
+      <div className="log-name">
+        <strong title={primaryTitle}>{primaryTitle}</strong>
+        {savedEntries.length > 0 ? (
+          <select
+            aria-label="切换历史场次"
+            className="vbo-inline-select"
+            value={library.current?.id ?? ''}
+            onChange={(e) => {
+              if (e.target.value) void switchSavedEntry(e.target.value);
+            }}
+            title={fileName}
+          >
+            {!library.current && <option value="">{fileName}</option>}
+            {savedEntries.map((e) => {
+              const courseName =
+                library.data.courses.find((c) => c.id === e.trackId)?.model.name ?? '';
+              const cleanCourse =
+                courseName &&
+                courseName !== '本场赛道' &&
+                !/^赛道\s+\d+\s*m\s*·\s*[a-f0-9]+$/i.test(courseName)
+                  ? `${courseName} · `
+                  : '';
+              return (
+                <option key={e.id} value={e.id}>
+                  {e.id === library.current?.id
+                    ? fileName
+                    : `${cleanCourse}${e.day} · ${e.fileName}`}
+                </option>
+              );
+            })}
+          </select>
+        ) : (
+          showSubFileName && (
+            <span className="max-w-[200px] truncate text-xs text-neutral-500" title={fileName}>
+              {fileName}
+            </span>
+          )
+        )}
+      </div>
+      <div className="session-tools">
+        {files.ref.clip && activeTab !== 'video' && (
+          <button
+            className="ghost"
+            onClick={() => setActiveTab('video')}
+            title="打开视频对齐与对比"
+          >
+            <Film size={15} className="text-amber-400" />
+            <span>{files.ref.clip.clock ? '查看视频' : '校准录像'}</span>
+          </button>
+        )}
+        {externalRefFile && (
+          <button
+            className="ghost"
+            onClick={() => {
+              setExternalRefFile(null);
+              setReferenceLapNumber(null);
+            }}
+            title="移除跨场叠加基准"
+          >
+            <span className="truncate max-w-[120px]">叠加：{externalRefFile.fileName}</span>
+            <X size={14} />
+          </button>
+        )}
+        {analytics && <LogQualityPanel session={analytics} />}
+      </div>
+    </div>
+  );
+
   return (
     <div
       onDragOver={(e) => e.preventDefault()}
@@ -339,75 +410,7 @@ export default function App() {
         onSubmit={handleUnifiedUpload}
       />
       <main className="workspace">
-        {activeTab !== 'history' && (
-          <div className="session-row">
-            <div className="log-name">
-              <strong title={primaryTitle}>{primaryTitle}</strong>
-              {savedEntries.length > 0 ? (
-                <select
-                  aria-label="切换历史场次"
-                  className="vbo-inline-select"
-                  value={library.current?.id ?? ''}
-                  onChange={(e) => {
-                    if (e.target.value) void switchSavedEntry(e.target.value);
-                  }}
-                  title={fileName}
-                >
-                  {!library.current && <option value="">{fileName}</option>}
-                  {savedEntries.map((e) => {
-                    const courseName =
-                      library.data.courses.find((c) => c.id === e.trackId)?.model.name ?? '';
-                    const cleanCourse =
-                      courseName &&
-                      courseName !== '本场赛道' &&
-                      !/^赛道\s+\d+\s*m\s*·\s*[a-f0-9]+$/i.test(courseName)
-                        ? `${courseName} · `
-                        : '';
-                    return (
-                      <option key={e.id} value={e.id}>
-                        {e.id === library.current?.id
-                          ? fileName
-                          : `${cleanCourse}${e.day} · ${e.fileName}`}
-                      </option>
-                    );
-                  })}
-                </select>
-              ) : (
-                showSubFileName && (
-                  <span className="max-w-[280px] truncate text-xs text-neutral-500" title={fileName}>
-                    {fileName}
-                  </span>
-                )
-              )}
-            </div>
-            <div className="session-tools">
-              {files.ref.clip && activeTab !== 'video' && (
-                <button
-                  className="ghost"
-                  onClick={() => setActiveTab('video')}
-                  title="打开视频对齐与对比"
-                >
-                  <Film size={15} className="text-amber-400" />
-                  <span>{files.ref.clip.clock ? '查看视频' : '校准录像'}</span>
-                </button>
-              )}
-              {externalRefFile && (
-                <button
-                  className="ghost"
-                  onClick={() => {
-                    setExternalRefFile(null);
-                    setReferenceLapNumber(null);
-                  }}
-                  title="移除跨场叠加基准"
-                >
-                  <span className="truncate max-w-[120px]">叠加：{externalRefFile.fileName}</span>
-                  <X size={14} />
-                </button>
-              )}
-              {analytics && <LogQualityPanel session={analytics} />}
-            </div>
-          </div>
-        )}
+        {activeTab !== 'history' && !inlineDeskSession && sessionBar}
         {activeTab === 'history' ? (
           <History
             unavailable={library.unavailable}
@@ -529,6 +532,7 @@ export default function App() {
             {activeTab === 'telemetry' && (
               <TelemetryDesk
                 session={analytics}
+                header={sessionBar}
                 overview={
                   <Overview
                     compact
