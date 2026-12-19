@@ -5,13 +5,19 @@ import { SIM_LAP_NUMBER, type SessionAnalytics } from '../telemetry/types';
 
 type Props = {
   s: SessionAnalytics;
+  compact?: boolean;
   onFocusCorner?: (cornerId: string) => void;
   onOpenCoach?: (cornerId?: string) => void;
 };
 
 const lapLabel = (n: number) => (n === SIM_LAP_NUMBER ? '模拟圈' : n ? 'L' + n : '外部PB');
 
-export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }: Props) {
+export const Overview = memo(function Overview({
+  s,
+  compact = false,
+  onFocusCorner,
+  onOpenCoach,
+}: Props) {
   const pool = [...s.laps, s.simulatedLap];
   const ref = pool.find((l) => l.lapNumber === s.referenceLapNumber) ?? s.laps[0];
   const target = pool.find((l) => l.lapNumber === s.targetLapNumber) ?? s.laps[0];
@@ -34,7 +40,10 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
     Math.max(4, Math.min(100, ((time - s.physicsLimitLapTime) / span) * 100));
 
   return (
-    <section className="overview-v2" aria-label="圈速与提速目标概览">
+    <section
+      className={compact ? 'overview-v2 is-sidebar' : 'overview-v2'}
+      aria-label="圈速与提速目标概览"
+    >
       <div className="overview-hero">
         <div className="hero-badge">
           <Sparkles size={13} />

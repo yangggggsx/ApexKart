@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Flag, Crosshair, Maximize2, Minimize2 } from 'lucide-react';
 import { TelemetryCharts, type TelemetryChannel } from './TelemetryCharts';
 import { TrackMapCanvas } from './TrackMapCanvas';
@@ -7,6 +7,7 @@ import type { AnalysisConfig } from '../telemetry/analyzeSession';
 
 type Props = {
   session: SessionAnalytics;
+  overview?: ReactNode;
   activeS: number | null;
   focus: string | null;
   setFocus: (id: string | null) => void;
@@ -53,6 +54,7 @@ function Legend() {
 
 export function TelemetryDesk({
   session: s,
+  overview,
   activeS,
   focus,
   setFocus: select,
@@ -102,7 +104,9 @@ export function TelemetryDesk({
   const flag = gateMode ? '取消画线' : s.trackResidualM !== null ? '解除模板' : '重设起终点线';
   return (
     <div className={'desk' + (expanded ? ' is-wide' : '')}>
-      <section className="instrument circuit">
+      <div className="desk-rail">
+        {overview}
+        <section className="instrument circuit">
         <div className="instrument-head">
           <h2>赛道图</h2>
           <button
@@ -218,6 +222,8 @@ export function TelemetryDesk({
           </table>
         </div>
       </section>
+      </div>
+      <div className="desk-stage">
       <section className="instrument scope">
         <div className="instrument-head">
           <h2>遥测曲线</h2>
@@ -347,6 +353,7 @@ export function TelemetryDesk({
           <p className="p-4 text-xs text-neutral-400">尚未识别弯道，可到弯道分析编辑赛道模板。</p>
         )}
       </section>
+      </div>
     </div>
   );
 }

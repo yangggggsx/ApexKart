@@ -474,17 +474,19 @@ export default function App() {
         )}
         {activeTab !== 'history' && analytics && (
           <>
-            <Overview
-              s={analytics}
-              onFocusCorner={(id) => {
-                setFocusedCornerId(id);
-                setActiveTab('telemetry');
-              }}
-              onOpenCoach={(id) => {
-                if (id) setCoachTurn(id);
-                setActiveTab('coach');
-              }}
-            />
+            {activeTab !== 'telemetry' && (
+              <Overview
+                s={analytics}
+                onFocusCorner={(id) => {
+                  setFocusedCornerId(id);
+                  setActiveTab('telemetry');
+                }}
+                onOpenCoach={(id) => {
+                  if (id) setCoachTurn(id);
+                  setActiveTab('coach');
+                }}
+              />
+            )}
             {activeTab === 'coach' && (
               <PersonalCoach
                 past={library.past}
@@ -527,6 +529,20 @@ export default function App() {
             {activeTab === 'telemetry' && (
               <TelemetryDesk
                 session={analytics}
+                overview={
+                  <Overview
+                    compact
+                    s={analytics}
+                    onFocusCorner={(id) => {
+                      setFocusedCornerId(id);
+                      setActiveTab('telemetry');
+                    }}
+                    onOpenCoach={(id) => {
+                      if (id) setCoachTurn(id);
+                      setActiveTab('coach');
+                    }}
+                  />
+                }
                 activeS={activeS}
                 hover={setActiveS}
                 focus={focusedCornerId}

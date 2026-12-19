@@ -781,40 +781,120 @@ footer {
     height: 2px;
   }
 }
+.overview-v2.is-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  flex-shrink: 0;
+}
+.overview-v2.is-sidebar .overview-hero {
+  padding: 10px 14px;
+  gap: 6px;
+}
+.overview-v2.is-sidebar .hero-badge {
+  font-size: 11px;
+}
+.overview-v2.is-sidebar .hero-main {
+  gap: 12px;
+  flex-wrap: nowrap;
+}
+.overview-v2.is-sidebar .hero-time strong {
+  font: 700 clamp(26px, 2.2vw, 34px)/0.98 var(--timing);
+}
+.overview-v2.is-sidebar .hero-time strong small {
+  font-size: 14px;
+}
+.overview-v2.is-sidebar .hero-potential-label {
+  font-size: 11px;
+}
+.overview-v2.is-sidebar .hero-potential b {
+  font: 700 clamp(20px, 1.7vw, 26px)/1.05 var(--timing);
+}
+.overview-v2.is-sidebar .hero-ladder {
+  gap: 5px;
+}
+.overview-v2.is-sidebar .ladder-labels {
+  font-size: 11px;
+}
+.overview-v2.is-sidebar .lap-pill {
+  padding: 8px 10px;
+  gap: 3px;
+}
+.overview-v2.is-sidebar .lap-pill h2 {
+  font-size: 11px;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.overview-v2.is-sidebar .lap-pill:not(.diff) h2:before {
+  width: 7px;
+  flex-shrink: 0;
+}
+.overview-v2.is-sidebar .lap-pill strong {
+  font: 700 clamp(17px, 1.35vw, 22px)/1.05 var(--timing);
+  white-space: nowrap;
+}
+.overview-v2.is-sidebar .lap-pill strong small {
+  font-size: 11px;
+}
+.overview-v2.is-sidebar .overview-targets {
+  padding: 6px 12px;
+  gap: 6px;
+}
+.overview-v2.is-sidebar .targets-label {
+  font-size: 11px;
+}
+.overview-v2.is-sidebar .targets-list {
+  gap: 6px;
+}
+.overview-v2.is-sidebar .target-chip {
+  padding: 3px 8px;
+  gap: 5px;
+  font-size: 11.5px;
+}
 .desk {
   display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.68fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  grid-template-areas: 'map scope' 'laps scope' 'laps corners';
+  grid-template-columns: minmax(340px, 0.92fr) minmax(0, 1.78fr);
   gap: var(--gap);
   align-items: stretch;
   background: #000000;
-  height: calc(100vh - 240px);
-  min-height: 460px;
+  height: calc(100vh - 102px);
+  min-height: 540px;
 }
-.desk > .instrument {
+.desk-rail,
+.desk-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  min-width: 0;
+  min-height: 0;
+}
+.desk .instrument {
   border-radius: var(--radius-card);
   border: none;
   background: var(--surface);
   min-height: 0;
 }
 .circuit {
-  grid-area: map;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 .laps {
-  grid-area: laps;
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 140px;
 }
 .scope {
-  grid-area: scope;
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 .corner-summary {
-  grid-area: corners;
+  flex-shrink: 0;
 }
 .instrument {
   overflow: hidden;
@@ -868,7 +948,7 @@ footer {
 .map-area {
   position: relative;
   margin: 0;
-  height: clamp(175px, 24vh, 265px);
+  height: clamp(160px, 22vh, 235px);
   border-radius: 0;
   background: var(--surface);
 }
@@ -1078,9 +1158,21 @@ footer {
 }
 .desk.is-wide {
   height: auto;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: auto auto auto;
-  grid-template-areas: 'scope scope' 'map laps' 'corners corners';
+  grid-template-columns: minmax(0, 1fr);
+}
+.desk.is-wide .desk-stage {
+  order: -1;
+}
+.desk.is-wide .desk-rail {
+  display: grid;
+  grid-template-columns: minmax(340px, 1fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+.desk.is-wide .desk-rail > .overview-v2 {
+  grid-column: 1 / -1;
+}
+.desk.is-wide .lap-scroll {
+  max-height: 300px;
 }
 .is-wide .chart-area {
   min-height: max(570px, 70vh);
@@ -1102,17 +1194,17 @@ footer {
 
 .sector-scroll {
   overflow-x: auto;
-  padding: 0 14px 8px;
+  padding: 4px 14px 12px;
 }
 .sector-table {
   display: flex;
   min-width: max-content;
-  font: 600 13px var(--data);
+  font: 600 13.5px var(--data);
   text-align: center;
 }
 .sector-table > * {
   display: grid;
-  grid-template-rows: 22px 54px 26px;
+  grid-template-rows: 26px 82px 30px;
   align-items: center;
 }
 .sector-labels {
@@ -1328,9 +1420,6 @@ footer {
     max-width: 155px;
     height: auto !important;
   }
-  .desk {
-    gap: 12px;
-  }
   .map-key {
     font-size: 11px;
   }
@@ -1343,11 +1432,9 @@ footer {
   .desk.is-wide {
     height: auto;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-    grid-template-areas: 'map' 'scope' 'laps' 'corners';
   }
-  .desk.is-wide {
-    grid-template-areas: 'scope' 'map' 'laps' 'corners';
+  .desk.is-wide .desk-rail {
+    display: flex;
   }
   .lap-scroll {
     max-height: 280px;
