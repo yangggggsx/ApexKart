@@ -273,11 +273,12 @@ export function solveFullLapOptimalLine(
     rawCenter[k] = curvW * centerAtApex + (1 - curvW) * centerAtStraight;
   }
 
-  const smoothCenter = smoothCyclic(rawCenter, 3, 2);
+  // Keep corridor center responsive to real chicane/kerb dodges (don't over-smooth across 30m!)
+  const smoothCenter = smoothCyclic(rawCenter, 1, 2);
   for (let k = 0; k < M; k++) {
     const localHalfW = Math.max(halfW, (maxOff[k] - minOff[k]) * 0.5 + 1.0);
-    const loC = maxOff[k] + 0.65 - localHalfW;
-    const hiC = minOff[k] - 0.65 + localHalfW;
+    const loC = maxOff[k] + 0.45 - localHalfW;
+    const hiC = minOff[k] - 0.45 + localHalfW;
     const center = loC <= hiC ? clamp(smoothCenter[k], loC, hiC) : 0.5 * (minOff[k] + maxOff[k]);
     cLeft[k] = center + localHalfW;
     cRight[k] = center - localHalfW;
@@ -495,15 +496,18 @@ export function solveFullLapOptimalLine(
       segDs[i] = Math.max(0.15, Math.hypot(nextPt.x - b.x, nextPt.y - b.y));
     }
 
-    const signedK = smoothCyclic(rawSignedK, clamp(Math.round(1.8 / Math.max(0.25, avgDs)), 1, 5), 1);
+    // Tight 1.0m smoothing preserves left-right S-bend / chicane reversals (like T3->T4) without cancelling +k/-k
+    const signedK = smoothCyclic(rawSignedK, clamp(Math.round(1.0 / Math.max(0.25, avgDs)), 1, 3), 1);
     const rawDKds = new Array<number>(n);
+    const isReversal = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       const kPrev = signedK[wrap(i - wtSpan, n)];
       const kNext = signedK[wrap(i + wtSpan, n)];
       const spanDist = Math.max(1.0, 2 * wtSpan * avgDs);
       rawDKds[i] = Math.abs(kNext - kPrev) / spanDist;
+      if (kPrev * kNext < -0.00012) isReversal[i] = 1;
     }
-    const dKds = smoothCyclic(rawDKds, clamp(Math.round(1.5 / Math.max(0.25, avgDs)), 1, 4), 1);
+    const dKds = smoothCyclic(rawDKds, clamp(Math.round(1.2 / Math.max(0.25, avgDs)), 1, 3), 1);
 
     // Speed ceiling = min(steady-state lateral grip cap, lateral weight-transfer jerk cap)
     const vCapMs = new Array<number>(n);
@@ -519,10 +523,9 @@ export function solveFullLapOptimalLine(
         }
         vLat = vEst;
       }
+      const effLatJerk = isReversal[i] ? model.lateralJerkLimitGps * 0.78 : model.lateralJerkLimitGps;
       const vTransfer =
-        dKds[i] > 0.0025
-          ? Math.cbrt((model.lateralJerkLimitGps * G_ACCEL) / dKds[i])
-          : topSpeedMs;
+        dKds[i] > 0.0025 ? Math.cbrt((effLatJerk * G_ACCEL) / dKds[i]) : topSpeedMs;
       const baseCap = Math.min(topSpeedMs, vLat, vTransfer);
       const pbFloor = enforcePbFloor ? aligned[i].trackSpeedKmh / 3.6 : 0;
       vCapMs[i] = Math.min(topSpeedMs, Math.max(baseCap, pbFloor));
@@ -548,8 +551,11 @@ export function solveFullLapOptimalLine(
           nextExistingV < curV
             ? (curV * curV - nextExistingV * nextExistingV) / (2 * ds * G_ACCEL)
             : 0;
+        const speedRatio = curKmh / Math.max(40, model.topSpeedKmh);
+        const brakeDriveFloor =
+          speedRatio < 0.62 ? 0.16 : 0.16 + 0.52 * Math.min(1, (speedRatio - 0.62) / 0.24);
         if (pass > 0 && existingDecelG > 0.22) {
-          driveFrac = 0.15 + (driveFrac - 0.15) * Math.exp(-dt / 0.18);
+          driveFrac = brakeDriveFloor + (driveFrac - brakeDriveFloor) * Math.exp(-dt / 0.18);
         } else {
           driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
         }

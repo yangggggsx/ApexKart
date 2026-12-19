@@ -559,8 +559,11 @@ function solveGeometricAiLine(
 
       const existingDecelG =
         vFinal[i] < curV ? (curV * curV - vFinal[i] * vFinal[i]) / (2 * ds * G_ACCEL) : 0;
+      const speedRatio = curKmh / Math.max(40, model.topSpeedKmh);
+      const brakeDriveFloor =
+        speedRatio < 0.62 ? 0.16 : 0.16 + 0.52 * Math.min(1, (speedRatio - 0.62) / 0.24);
       if (pass > 0 && existingDecelG > 0.22) {
-        driveFrac = 0.15 + (driveFrac - 0.15) * Math.exp(-dt / 0.18);
+        driveFrac = brakeDriveFloor + (driveFrac - brakeDriveFloor) * Math.exp(-dt / 0.18);
       } else {
         driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
       }

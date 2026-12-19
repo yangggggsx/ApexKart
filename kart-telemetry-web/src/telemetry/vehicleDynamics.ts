@@ -370,13 +370,19 @@ export function availableAccelG(
   const engineG = engineAccelAtSpeedG(model, speedKmh);
   // Scale positive drive thrust by engine/centrifugal-clutch spool state (0..1)
   const spooledEngineG = engineG >= 0 ? engineG * clamp(driveSpoolFrac, 0, 1) : engineG;
-  // Nonlinear solid-rear-axle bind & tire slip-angle cornering scrub: ~ c_scrub * (ay/ay_max)^2 * ay_max
-  // Negligible on straights/mild bends; holds apex speed near flat (U-valley bottom) while rotating hard,
-  // without artificially braking the kart below v_min after the apex (maintenance throttle balances scrub).
-  const inducedCornerDragG = model.cornerScrubCoeff * uy * uy * latMax;
+  // Nonlinear Pacejka slip-angle + solid-rear-axle cornering scrub: ~ c_scrub * (ay/ay_max)^3 * ay_max
+  // Tire slip angle alpha grows cubically near grip saturation: negligible on gentle bends (uy < 0.6),
+  // strong at 85-100% lateral load inside tight hairpins (U-valley) & high-speed chicanes like T3!
+  const inducedCornerDragG = model.cornerScrubCoeff * uy * uy * uy * latMax;
+  // Physical distinction:
+  // - High-speed bends/chicanes (e.g., 75 km/h T3 flick): engineG (~0.03g) < corner scrub (~0.07g), so
+  //   fullThrottleNetG < 0 -> kart physically scrubs off speed EVEN at 100% throttle!
+  // - Low-speed hairpins (e.g., 30 km/h apex): engineG (~0.20g) > scrub (~0.06g), so clutch spool lag
+  //   holds speed smoothly at v_min (U-valley bottom) without artificially braking below v_min.
+  const fullThrottleNetG = engineG - inducedCornerDragG;
+  const spooledNetG = spooledEngineG - inducedCornerDragG;
   const netEngineG =
-    engineG >= 0 ? Math.max(0, spooledEngineG - inducedCornerDragG) : engineG - inducedCornerDragG;
-  // Above terminal velocity (engineG < 0), allow natural aerodynamic deceleration instead of freezing flat.
+    fullThrottleNetG >= 0 ? Math.max(0, spooledNetG) : Math.min(fullThrottleNetG, spooledNetG);
   const accelG = netEngineG >= 0 ? Math.min(tireTractionG, netEngineG) : Math.max(-0.14, netEngineG);
   return {
     accelG,
@@ -529,9 +535,9 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     const midV = sMin + bucketSize * 0.5;
     binCounts.set(midV, vals.length);
     if (vals.length >= 4) {
-      // P85 of clean 0.7s OLS straight-line pulls rejects traffic/lift laps while matching true
+      // P88 of clean 0.7s OLS straight-line pulls rejects traffic/lift laps while matching true
       // PB full-throttle kart acceleration 1:1 with zero GPS differentiation spike inflation.
-      const obsG = clamp(percentile(vals, 0.85), 0, 0.65);
+      const obsG = clamp(percentile(vals, 0.88), 0, 0.65);
       fitBins.push({ vMs: midV / 3.6, aMs2: obsG * G_ACCEL, count: vals.length });
     }
   }
@@ -686,9 +692,21 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     const jLong = Math.abs(susLongG[i] - susLongG[i - 1]) / dt;
     if (susLongG[i] < -0.15 || susLongG[i - 1] < -0.15) brakeJerks.push(jLong);
     else if (susLongG[i] > 0.05 || susLongG[i - 1] > 0.05) accelJerks.push(jLong);
+  }
 
-    if (samples[i].speedKmh >= 22 && (Math.abs(susLatG[i]) > 0.2 || Math.abs(susLatG[i - 1]) > 0.2)) {
-      latJerks.push(Math.abs(susLatG[i] - susLatG[i - 1]) / dt);
+  // Measure sustained (~0.25s) lateral weight-transfer rate instead of 0.1s kerb-hit spikes
+  for (let i = 0; i < samples.length; i++) {
+    if (samples[i].speedKmh < 22) continue;
+    const t0 = samples[i].time;
+    for (let j = i + 1; j < samples.length; j++) {
+      const dtSpan = samples[j].time - t0;
+      if (dtSpan < 0 || dtSpan > 0.38) break;
+      if (dtSpan >= 0.2) {
+        if (Math.abs(susLatG[i]) > 0.2 || Math.abs(susLatG[j]) > 0.2) {
+          latJerks.push(Math.abs(susLatG[j] - susLatG[i]) / dtSpan);
+        }
+        break;
+      }
     }
   }
   brakeJerks.sort((a, b) => a - b);
@@ -699,7 +717,7 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   const accelJerkLimitGps =
     accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.96), 2.0, 6.5) : 3.5;
   const lateralJerkLimitGps =
-    latJerks.length >= 10 ? clamp(percentile(latJerks, 0.96), 4.0, 10.5) : 6.5;
+    latJerks.length >= 10 ? clamp(percentile(latJerks, 0.95), 3.5, 8.0) : 5.2;
 
   // 6. Measure post-braking engine/centrifugal-clutch power-pickup lag (tau_pickup) directly from hairpin exits
   const pickupTimes: number[] = [];
@@ -761,14 +779,14 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
         v / 3.6,
       ) / G_ACCEL;
     const deficit = straightG - susLongG[i];
-    if (deficit > 0.01 && deficit < straightG + 0.1) {
-      scrubEstimates.push(deficit / (uy * uy * latMax));
+    if (deficit > 0.01 && deficit < straightG + 0.12) {
+      scrubEstimates.push(deficit / (uy * uy * uy * latMax));
     }
   }
   scrubEstimates.sort((a, b) => a - b);
-  // P30 captures best-executed corner exits (clean jacking, minimal axle bind) without ignoring real scrub
+  // Physical Pacejka tire slip-angle + solid-axle cornering drag at 100% lateral load (~0.045-0.12g, calibrated per session)
   const cornerScrubCoeff =
-    scrubEstimates.length >= 8 ? clamp(percentile(scrubEstimates, 0.3), 0.03, 0.085) : 0.06;
+    scrubEstimates.length >= 8 ? clamp(percentile(scrubEstimates, 0.35), 0.045, 0.12) : 0.075;
 
   return {
     lowSpeedLatGripG,

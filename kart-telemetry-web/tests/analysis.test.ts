@@ -253,9 +253,14 @@ it('identifies a physically monotonic vehicle dynamics model with strict frictio
   // Kart powertrain pickup lag & solid-axle cornering scrub create realistic U-shaped hairpin valleys
   expect(vm.powerPickupLagSec).toBeGreaterThanOrEqual(0.14);
   expect(vm.powerPickupLagSec).toBeLessThanOrEqual(0.45);
-  expect(vm.cornerScrubCoeff).toBeGreaterThanOrEqual(0.03);
-  expect(vm.cornerScrubCoeff).toBeLessThanOrEqual(0.09);
+  expect(vm.cornerScrubCoeff).toBeGreaterThanOrEqual(0.045);
+  expect(vm.cornerScrubCoeff).toBeLessThanOrEqual(0.125);
   const fullClutchExit = availableAccelG(vm, 38, lat55 * 0.75, 1.0).accelG;
   const spoolingClutchExit = availableAccelG(vm, 38, lat55 * 0.75, 0.35).accelG;
   expect(spoolingClutchExit).toBeLessThan(fullClutchExit);
+
+  // High-speed chicane/kink scrub (e.g. T3 flick at end of main straight before T4):
+  // even at 100% full throttle near straight top speed, high lateral steering load must physically scrub off speed (< 0).
+  const highSpeedChicaneAccel = availableAccelG(vm, vm.topSpeedKmh * 0.99, lat55 * 0.88, 1.0).accelG;
+  expect(highSpeedChicaneAccel).toBeLessThan(0);
 });

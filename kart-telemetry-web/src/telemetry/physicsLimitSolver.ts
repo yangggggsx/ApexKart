@@ -101,15 +101,14 @@ export function solvePhysicsLimitLap(params: {
     brakeSource: '0.35s 稳态 P93',
   };
 
-  // Smooth PB reference curvature with a physical wheelbase-scale spatial Gaussian (sigma ~ 2.0m)
-  // so 10Hz GPS jitter on fast straights/kinks never creates phantom V-dips in vCapMs while preserving
-  // true hairpin apex curvature (>97% preserved for R >= 8m).
+  // Smooth PB reference curvature with a tight 1.0m Gaussian so 10Hz GPS jitter is removed
+  // WITHOUT cancelling opposing +k/-k curvatures in tight left-right S-bends / chicanes (like T3->T4).
   const avgDsGrid = Math.max(
     0.2,
     (alignedPoints[n - 1].pbDistance - alignedPoints[0].pbDistance) / Math.max(1, n - 1),
   );
-  const kSigmaIdx = Math.max(1, 2.0 / avgDsGrid);
-  const kRad = Math.min(Math.floor(n / 6), Math.max(2, Math.ceil(kSigmaIdx * 2.2)));
+  const kSigmaIdx = Math.max(1, 1.0 / avgDsGrid);
+  const kRad = Math.min(Math.floor(n / 8), Math.max(1, Math.ceil(kSigmaIdx * 2.2)));
   const signedK = new Array<number>(n);
   const absK = new Array<number>(n);
   for (let i = 0; i < n; i++) {
@@ -123,19 +122,24 @@ export function solvePhysicsLimitLap(params: {
     signedK[i] = kSum / wSum;
     absK[i] = Math.abs(signedK[i]);
   }
-  // Smooth lateral weight-transfer curvature derivative |dk/ds| over +-3.0m physical span
+  // Smooth lateral weight-transfer curvature derivative |dk/ds| over +-2.5m physical span,
+  // and detect true S-bend direction reversals (signedK flips sign -> kart must un-jack & re-jack rear axle).
   const rawDKds = new Array<number>(n).fill(0);
-  const stepSpan = Math.max(2, Math.round(3.0 / avgDsGrid));
+  const isReversal = new Uint8Array(n);
+  const stepSpan = Math.max(2, Math.round(2.5 / avgDsGrid));
   for (let i = 0; i < n; i++) {
     const a = (i - stepSpan + n) % n;
     const b = (i + stepSpan) % n;
     const dsSpan = Math.max(1.5, Math.abs(alignedPoints[b].pbDistance - alignedPoints[a].pbDistance));
-    if (dsSpan < 20) {
+    if (dsSpan < 18) {
       rawDKds[i] = Math.abs(signedK[b] - signedK[a]) / dsSpan;
+      if (signedK[a] * signedK[b] < -0.00012) {
+        isReversal[i] = 1;
+      }
     }
   }
   const dKds = new Array<number>(n).fill(0);
-  const dkRad = Math.max(1, Math.round(1.5 / avgDsGrid));
+  const dkRad = Math.max(1, Math.round(1.2 / avgDsGrid));
   for (let i = 0; i < n; i++) {
     let wSum = 0;
     let vSum = 0;
@@ -169,11 +173,12 @@ export function solvePhysicsLimitLap(params: {
       }
       vLat = vEst;
     }
-    // Lateral weight-transfer cap: |d(ay)/dt| ≈ v^3 * |dk/ds| <= lateralJerkLimitGps * g
+    // Lateral weight-transfer cap: |d(ay)/dt| ≈ v^3 * |dk/ds| <= effLatJerk * g
+    // In a true S-bend/chicane direction reversal (+k <-> -k), rigid-chassis un-jacking & re-jacking
+    // limits sustained lateral load transfer to ~72% of single-direction turn-in rate.
+    const effLatJerk = isReversal[i] ? model.lateralJerkLimitGps * 0.78 : model.lateralJerkLimitGps;
     const vTransfer =
-      dKds[i] > 0.002
-        ? Math.cbrt((model.lateralJerkLimitGps * G_ACCEL) / dKds[i])
-        : vCeilingMs;
+      dKds[i] > 0.002 ? Math.cbrt((effLatJerk * G_ACCEL) / dKds[i]) : vCeilingMs;
     const pbObservedV = alignedPoints[i].trackSpeedKmh / 3.6;
     vCapMs[i] = Math.min(vCeilingMs, Math.max(Math.min(vLat, vTransfer), pbObservedV));
   }
@@ -204,17 +209,19 @@ export function solvePhysicsLimitLap(params: {
       const dt = ds / Math.max(2, curV);
       const latUsedG = (curV * curV * absK[i]) / G_ACCEL;
 
-      // Track engine/clutch spool state across braking -> apex -> exit transitions (no double-counting with scrub)
+      // Track engine/clutch spool state across braking -> apex -> exit transitions:
+      // Centrifugal clutch only disengages at low speed/RPM (hairpins); at higher speeds it remains mechanically locked.
       const nextExistingV = vIdeal[next];
       const existingDecelG =
         nextExistingV < curV
           ? (curV * curV - nextExistingV * nextExistingV) / (2 * ds * G_ACCEL)
           : 0;
+      const speedRatio = curKmh / Math.max(40, model.topSpeedKmh);
+      const brakeDriveFloor =
+        speedRatio < 0.62 ? 0.16 : 0.16 + 0.52 * Math.min(1, (speedRatio - 0.62) / 0.24);
       if (pass > 0 && existingDecelG > 0.22) {
-        // Off-throttle heavy braking drops engine RPM / disengages centrifugal clutch toward idle engagement floor
-        driveFrac = 0.15 + (driveFrac - 0.15) * Math.exp(-dt / 0.18);
+        driveFrac = brakeDriveFloor + (driveFrac - brakeDriveFloor) * Math.exp(-dt / 0.18);
       } else {
-        // As braking ends, engine flywheel & centrifugal clutch spool smoothly back to 100% drive over tauPickup
         driveFrac = 1 - (1 - driveFrac) * Math.exp(-dt / tauPickup);
       }
 
