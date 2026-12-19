@@ -2490,6 +2490,78 @@ footer {
   line-height: 1.45;
 }
 
+.coach-inline-ctl.is-active {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+}
+.sat-nudge-pill {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: rgba(11, 11, 12, 0.86);
+  border: 1px solid #27272a;
+  font-size: 11px;
+  color: #a1a1aa;
+}
+.sat-nudge-pill button {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: #18181b;
+  color: #e4e4e7;
+  font-size: 11px;
+  font-weight: 600;
+}
+.sat-nudge-pill button:hover {
+  background: #27272a;
+  color: #ffffff;
+}
+.wall-trace-banner {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  right: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 2px;
+  background: rgba(11, 11, 12, 0.94);
+  border: 1px solid #3f3f46;
+  font-size: 12px;
+}
+.wall-trace-banner button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 2px;
+  background: #1c1c20;
+  color: #e4e4e7;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.wall-trace-banner button:hover:not(:disabled) {
+  background: #2a2a30;
+  color: #ffffff;
+}
+.wall-trace-banner button:disabled {
+  opacity: 0.4;
+}
+.wall-trace-banner button.is-primary {
+  background: var(--accent);
+  color: #000000;
+}
+
 /* Video Sync Precision Nudge Bar */
 .sync-nudge-bar {
   display: flex;

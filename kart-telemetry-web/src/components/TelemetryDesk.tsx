@@ -1,7 +1,8 @@
 import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { Flag, Crosshair, Maximize2, Minimize2 } from 'lucide-react';
+import { Flag, Crosshair, Globe, Maximize2, Minimize2 } from 'lucide-react';
 import { TelemetryCharts, type TelemetryChannel } from './TelemetryCharts';
 import { TrackMapCanvas } from './TrackMapCanvas';
+import { inChinaBounds, type SatelliteProvider } from '../telemetry/satelliteTiles';
 import { SIM_LAP_NUMBER, type SessionAnalytics } from '../telemetry/types';
 import type { AnalysisConfig } from '../telemetry/analyzeSession';
 
@@ -72,6 +73,7 @@ export function TelemetryDesk({
     select(id);
   };
   const [expanded, expand] = useState(false);
+  const [satMap, setSatMap] = useState<SatelliteProvider>('none');
   const deskRef = useRef<HTMLDivElement | null>(null);
   const [railPct, setRailPct] = useState<number>(() => {
     try {
@@ -188,21 +190,43 @@ export function TelemetryDesk({
         <section className="instrument circuit">
         <div className="instrument-head">
           <h2>赛道图</h2>
-          <button
-            className="icon-btn"
-            aria-pressed={gateMode}
-            aria-label={flag}
-            title={flag}
-            onClick={toggleGate}
-          >
-            <Flag size={15} />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              className="icon-btn"
+              aria-pressed={satMap !== 'none'}
+              aria-label="切换真实卫星底图"
+              title={satMap === 'none' ? '叠加真实卫星地图' : '关闭卫星底图'}
+              onClick={() =>
+                setSatMap((prev) =>
+                  prev === 'none'
+                    ? inChinaBounds(s.originLat, s.originLon)
+                      ? 'gaode'
+                      : 'esri'
+                    : 'none',
+                )
+              }
+            >
+              <Globe size={14} />
+            </button>
+            <button
+              className="icon-btn"
+              aria-pressed={gateMode}
+              aria-label={flag}
+              title={flag}
+              onClick={toggleGate}
+            >
+              <Flag size={15} />
+            </button>
+          </div>
         </div>
         <div className="map-area">
           <TrackMapCanvas
             alignedPoints={s.alignedPoints}
             corners={s.corners}
             startFinishLine={s.startFinishLine}
+            originLat={s.originLat}
+            originLon={s.originLon}
+            satelliteProvider={satMap}
             colorMode="pedal"
             activeS={cursor}
             focusedCornerId={focus}

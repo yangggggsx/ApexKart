@@ -1,5 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Flame, Layers, Pause, Play, RotateCcw, Sparkles, Target } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  Download,
+  Flame,
+  Globe,
+  Layers,
+  Pause,
+  PenTool,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Target,
+} from 'lucide-react';
 import {
   buildCornerLineAnalysis,
   diagnoseLineComparison,
@@ -8,10 +19,23 @@ import {
   type LineSample,
   type ProjectedLapLine,
 } from '../telemetry/cornerLineModel';
+import {
+  drawSatelliteLayer,
+  inChinaBounds,
+  loadCornerWalls,
+  loadSatelliteOffset,
+  saveCornerWalls,
+  saveSatelliteOffset,
+  subscribeTileUpdates,
+  type CustomCornerWalls,
+  type SatelliteOffset,
+  type SatelliteProvider,
+} from '../telemetry/satelliteTiles';
 import type { CornerSegment, SessionAnalytics } from '../telemetry/types';
 import { usePlotSize } from './usePlotSize';
 
 type CompareMode = 'multi' | 'ai';
+type WallEditStep = 'off' | 'inner' | 'outer';
 
 type Props = {
   session: SessionAnalytics;
@@ -28,6 +52,17 @@ type DisplayPoint = {
   brake: number;
   insideM: number;
   t: number;
+};
+
+type CanvasViewport = {
+  w: number;
+  h: number;
+  cx: number;
+  cy: number;
+  scale: number;
+  centerScreenY: number;
+  topSpace: number;
+  bottomSpace: number;
 };
 
 function interpolateByTime(series: DisplayPoint[], t: number): DisplayPoint {
@@ -56,7 +91,7 @@ function interpolateByTime(series: DisplayPoint[], t: number): DisplayPoint {
   };
 }
 
-function paceColor(pace01: number, alpha = 0.42): string {
+function paceColor(pace01: number, alpha = 0.45): string {
   const hue = Math.round(156 - Math.max(0, Math.min(1, pace01)) * 150);
   return `hsla(${hue}, 82%, 58%, ${alpha})`;
 }
@@ -80,6 +115,7 @@ function buildVisualGeometry(
   const leftEdge = spine.map((sp, i) => projectPt(i, sp.leftEdgeOff));
   const rightEdge = spine.map((sp, i) => projectPt(i, sp.rightEdgeOff));
   const innerEdge = spine.map((sp, i) => projectPt(i, sp.innerEdgeOff));
+  const outerEdge = spine.map((sp, i) => projectPt(i, sp.outerEdgeOff));
   const centerLine = spine.map((sp) => ({
     x: sp.x + sp.nx * sp.corridorCenterOff,
     y: sp.y + sp.ny * sp.corridorCenterOff,
@@ -125,6 +161,7 @@ function buildVisualGeometry(
     leftEdge,
     rightEdge,
     innerEdge,
+    outerEdge,
     centerLine,
     refPts,
     targetPts,
@@ -132,6 +169,26 @@ function buildVisualGeometry(
     duration: Math.max(refLine.durationSec, targetLine.durationSec, 0.5),
     bounds: { minX, maxX, minY, maxY },
   };
+}
+
+function computeViewport(
+  w: number,
+  h: number,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+): CanvasViewport {
+  const scaleUi = Math.max(0.76, Math.min(1.15, Math.min(w / 820, h / 500)));
+  const padX = 48 * scaleUi;
+  const topSpace = 36 * scaleUi;
+  const bottomSpace = 56 * scaleUi;
+  const drawW = Math.max(100, w - padX * 2);
+  const drawH = Math.max(100, h - topSpace - bottomSpace);
+  const spanX = Math.max(10, bounds.maxX - bounds.minX);
+  const spanY = Math.max(10, bounds.maxY - bounds.minY);
+  const scale = Math.min(drawW / spanX, drawH / spanY);
+  const cx = (bounds.minX + bounds.maxX) * 0.5;
+  const cy = (bounds.minY + bounds.maxY) * 0.5;
+  const centerScreenY = topSpace + drawH * 0.5;
+  return { w, h, cx, cy, scale, centerScreenY, topSpace, bottomSpace };
 }
 
 function drawKart(
@@ -186,6 +243,7 @@ function renderCornerFrame(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
+  session: SessionAnalytics,
   analysis: CornerLineAnalysis,
   vis: ReturnType<typeof buildVisualGeometry>,
   diag: CornerPhaseDiagnostics,
@@ -193,90 +251,135 @@ function renderCornerFrame(
   targetLabel: string,
   showAllLaps: boolean,
   lateralMag: number,
+  satProvider: SatelliteProvider,
+  satOffset: SatelliteOffset,
+  draftWalls: CustomCornerWalls | null,
+  wallStep: WallEditStep,
   timeSec: number,
-) {
+  requireCors = false,
+): CanvasViewport {
   const scaleUi = Math.max(0.76, Math.min(1.15, Math.min(w / 820, h / 500)));
+  const vp = computeViewport(w, h, vis.bounds);
+
+  const toScreen = (wx: number, wy: number) => ({
+    sx: vp.w * 0.5 + (wx - vp.cx) * vp.scale,
+    sy: vp.centerScreenY - (wy - vp.cy) * vp.scale,
+  });
+  const screenToWorld = (sx: number, sy: number) => ({
+    wx: vp.cx + (sx - vp.w * 0.5) / vp.scale,
+    wy: vp.cy - (sy - vp.centerScreenY) / vp.scale,
+  });
+
   ctx.fillStyle = '#0b0b0c';
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle architectural grid
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
-  ctx.lineWidth = 1;
-  const step = 44 * scaleUi;
-  for (let gx = 0; gx < w; gx += step) {
-    ctx.beginPath();
-    ctx.moveTo(gx, 0);
-    ctx.lineTo(gx, h);
-    ctx.stroke();
+  // 0. Real high-res satellite map underlay (only at 1x real geometric scale so GPS aligns 1:1!)
+  const useSatellite = satProvider !== 'none' && lateralMag === 1;
+  const satStatus = useSatellite
+    ? drawSatelliteLayer({
+        ctx,
+        w,
+        h,
+        originLat: session.originLat,
+        originLon: session.originLon,
+        provider: satProvider,
+        offset: satOffset,
+        toScreen,
+        screenToWorld,
+        metersPerPx: 1 / Math.max(0.1, vp.scale),
+        requireCors,
+        dimAlpha: wallStep !== 'off' ? 0.14 : 0.34,
+      })
+    : { drawn: 0, loading: 0 };
+
+  const satVisible = satStatus.drawn > 0;
+
+  // Subtle architectural grid only when satellite isn't visible
+  if (!satVisible) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+    ctx.lineWidth = 1;
+    const step = 44 * scaleUi;
+    for (let gx = 0; gx < w; gx += step) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, h);
+      ctx.stroke();
+    }
+    for (let gy = 0; gy < h; gy += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(w, gy);
+      ctx.stroke();
+    }
   }
-  for (let gy = 0; gy < h; gy += step) {
-    ctx.beginPath();
-    ctx.moveTo(0, gy);
-    ctx.lineTo(w, gy);
-    ctx.stroke();
-  }
 
-  const padX = 48 * scaleUi;
-  const topSpace = 36 * scaleUi;
-  const bottomSpace = 56 * scaleUi;
-  const drawW = Math.max(100, w - padX * 2);
-  const drawH = Math.max(100, h - topSpace - bottomSpace);
-  const spanX = Math.max(10, vis.bounds.maxX - vis.bounds.minX);
-  const spanY = Math.max(10, vis.bounds.maxY - vis.bounds.minY);
-  const scale = Math.min(drawW / spanX, drawH / spanY);
-  const cx = (vis.bounds.minX + vis.bounds.maxX) * 0.5;
-  const cy = (vis.bounds.minY + vis.bounds.maxY) * 0.5;
-  const centerScreenY = topSpace + drawH * 0.5;
-
-  const toScreen = (wx: number, wy: number) => ({
-    sx: w * 0.5 + (wx - cx) * scale,
-    sy: centerScreenY - (wy - cy) * scale,
-  });
-
-  // 1. Reconstructed asphalt polygon around real multi-lap envelope
-  ctx.beginPath();
-  vis.leftEdge.forEach((p, i) => {
-    const pt = toScreen(p.x, p.y);
-    if (i === 0) ctx.moveTo(pt.sx, pt.sy);
-    else ctx.lineTo(pt.sx, pt.sy);
-  });
-  for (let i = vis.rightEdge.length - 1; i >= 0; i--) {
-    const pt = toScreen(vis.rightEdge[i].x, vis.rightEdge[i].y);
-    ctx.lineTo(pt.sx, pt.sy);
-  }
-  ctx.closePath();
-  ctx.fillStyle = '#15181e';
-  ctx.fill();
-
+  // 1. Track corridor polygon:
+  //    - Without satellite: draw opaque asphalt polygon + white edges + red/white kerb
+  //    - With satellite: keep the real satellite asphalt visible! Only draw traced real walls (if any)
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-  ctx.lineWidth = 1.5 * scaleUi;
-  for (const edge of [vis.leftEdge, vis.rightEdge]) {
+  if (!satVisible) {
     ctx.beginPath();
-    edge.forEach((p, i) => {
+    vis.leftEdge.forEach((p, i) => {
       const pt = toScreen(p.x, p.y);
       if (i === 0) ctx.moveTo(pt.sx, pt.sy);
       else ctx.lineTo(pt.sx, pt.sy);
     });
-    ctx.stroke();
+    for (let i = vis.rightEdge.length - 1; i >= 0; i--) {
+      const pt = toScreen(vis.rightEdge[i].x, vis.rightEdge[i].y);
+      ctx.lineTo(pt.sx, pt.sy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#15181e';
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 1.5 * scaleUi;
+    for (const edge of [vis.leftEdge, vis.rightEdge]) {
+      ctx.beginPath();
+      edge.forEach((p, i) => {
+        const pt = toScreen(p.x, p.y);
+        if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+        else ctx.lineTo(pt.sx, pt.sy);
+      });
+      ctx.stroke();
+    }
+
+    // Painted red-and-white inside apex kerb
+    const kerbStart = Math.max(1, analysis.entryIdx);
+    const kerbEnd = Math.min(vis.innerEdge.length - 1, analysis.exitIdx);
+    for (let i = kerbStart; i < kerbEnd; i++) {
+      const a = toScreen(vis.innerEdge[i].x, vis.innerEdge[i].y);
+      const b = toScreen(vis.innerEdge[i + 1].x, vis.innerEdge[i + 1].y);
+      ctx.beginPath();
+      ctx.moveTo(a.sx, a.sy);
+      ctx.lineTo(b.sx, b.sy);
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(239, 68, 68, 0.85)' : 'rgba(248, 250, 252, 0.82)';
+      ctx.lineWidth = 4 * scaleUi;
+      ctx.stroke();
+    }
+  } else if (analysis.hasCustomWalls && wallStep === 'off') {
+    // Draw user-traced real track walls cleanly on top of satellite photo
+    ctx.save();
+    ctx.setLineDash([6 * scaleUi, 5 * scaleUi]);
+    ctx.lineWidth = 2 * scaleUi;
+    for (const [edge, color] of [
+      [vis.innerEdge, 'rgba(248, 113, 113, 0.85)'],
+      [vis.outerEdge, 'rgba(226, 232, 240, 0.78)'],
+    ] as const) {
+      ctx.beginPath();
+      edge.forEach((p, i) => {
+        const pt = toScreen(p.x, p.y);
+        if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+        else ctx.lineTo(pt.sx, pt.sy);
+      });
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
-  // Painted red-and-white inside apex kerb
-  const kerbStart = Math.max(1, analysis.entryIdx);
-  const kerbEnd = Math.min(vis.innerEdge.length - 1, analysis.exitIdx);
-  for (let i = kerbStart; i < kerbEnd; i++) {
-    const a = toScreen(vis.innerEdge[i].x, vis.innerEdge[i].y);
-    const b = toScreen(vis.innerEdge[i + 1].x, vis.innerEdge[i + 1].y);
-    ctx.beginPath();
-    ctx.moveTo(a.sx, a.sy);
-    ctx.lineTo(b.sx, b.sy);
-    ctx.strokeStyle = i % 2 === 0 ? 'rgba(239, 68, 68, 0.85)' : 'rgba(248, 250, 252, 0.82)';
-    ctx.lineWidth = 4 * scaleUi;
-    ctx.stroke();
-  }
-
-  // 2. All real session laps heat overlay (emerald fastest -> rose slowest)
+  // 2. All real session laps heat overlay
   if (showAllLaps && vis.allLapPts.length > 1) {
     for (let k = vis.allLapPts.length - 1; k >= 0; k--) {
       const lap = vis.allLapPts[k];
@@ -286,28 +389,30 @@ function renderCornerFrame(
         if (i === 0) ctx.moveTo(pt.sx, pt.sy);
         else ctx.lineTo(pt.sx, pt.sy);
       });
-      ctx.strokeStyle = paceColor(lap.pace01, 0.36);
+      ctx.strokeStyle = paceColor(lap.pace01, satVisible ? 0.5 : 0.36);
       ctx.lineWidth = 1.4 * scaleUi;
       ctx.stroke();
     }
   }
 
-  // 3. Geometric deviation ribbon between the two selected real laps
-  ctx.beginPath();
-  vis.refPts.forEach((p, i) => {
-    const pt = toScreen(p.x, p.y);
-    if (i === 0) ctx.moveTo(pt.sx, pt.sy);
-    else ctx.lineTo(pt.sx, pt.sy);
-  });
-  for (let i = vis.targetPts.length - 1; i >= 0; i--) {
-    const pt = toScreen(vis.targetPts[i].x, vis.targetPts[i].y);
-    ctx.lineTo(pt.sx, pt.sy);
+  // 3. Geometric deviation ribbon between Benchmark & Target
+  if (wallStep === 'off') {
+    ctx.beginPath();
+    vis.refPts.forEach((p, i) => {
+      const pt = toScreen(p.x, p.y);
+      if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+      else ctx.lineTo(pt.sx, pt.sy);
+    });
+    for (let i = vis.targetPts.length - 1; i >= 0; i--) {
+      const pt = toScreen(vis.targetPts[i].x, vis.targetPts[i].y);
+      ctx.lineTo(pt.sx, pt.sy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+    ctx.fill();
   }
-  ctx.closePath();
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
-  ctx.fill();
 
-  // 4. Benchmark Real Lap (emerald)
+  // 4. Benchmark Line (emerald)
   ctx.beginPath();
   vis.refPts.forEach((p, i) => {
     const pt = toScreen(p.x, p.y);
@@ -315,10 +420,10 @@ function renderCornerFrame(
     else ctx.lineTo(pt.sx, pt.sy);
   });
   ctx.strokeStyle = '#34d399';
-  ctx.lineWidth = 2.8 * scaleUi;
+  ctx.lineWidth = 3 * scaleUi;
   ctx.stroke();
 
-  // 5. Target Real Lap (amber)
+  // 5. Target Line (amber)
   ctx.beginPath();
   vis.targetPts.forEach((p, i) => {
     const pt = toScreen(p.x, p.y);
@@ -329,7 +434,35 @@ function renderCornerFrame(
   ctx.lineWidth = 2.6 * scaleUi;
   ctx.stroke();
 
-  // Entry direction chevron
+  // Interactive Wall Tracing overlay when editing boundaries on satellite photo
+  if (wallStep !== 'off' && draftWalls) {
+    const drawDraft = (pts: { x: number; y: number }[], color: string) => {
+      if (pts.length === 0) return;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const pt = toScreen(p.x, p.y);
+        if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+        else ctx.lineTo(pt.sx, pt.sy);
+      });
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.6 * scaleUi;
+      ctx.stroke();
+      for (const p of pts) {
+        const pt = toScreen(p.x, p.y);
+        ctx.beginPath();
+        ctx.arc(pt.sx, pt.sy, 4.5 * scaleUi, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+    };
+    drawDraft(draftWalls.inner, '#f87171');
+    drawDraft(draftWalls.outer, '#38bdf8');
+  }
+
+  // Direction chevron at start
   if (vis.refPts.length > 3) {
     const p0 = toScreen(vis.centerLine[0].x, vis.centerLine[0].y);
     const p1 = toScreen(vis.centerLine[2].x, vis.centerLine[2].y);
@@ -337,7 +470,7 @@ function renderCornerFrame(
     ctx.save();
     ctx.translate(p0.sx, p0.sy);
     ctx.rotate(ang);
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
     ctx.beginPath();
     ctx.moveTo(6.5 * scaleUi, 0);
     ctx.lineTo(-4 * scaleUi, -4 * scaleUi);
@@ -347,163 +480,167 @@ function renderCornerFrame(
     ctx.restore();
   }
 
-  // 6. Entry / Apex / Exit phase callout pins
-  const callouts = [
-    { idx: analysis.entryIdx, name: '入弯', delta: diag.entry.deltaInsideM },
-    { idx: analysis.apexIdx, name: '弯心', delta: diag.apex.deltaInsideM },
-    { idx: analysis.exitIdx, name: '出弯', delta: diag.exit.deltaInsideM },
-  ];
-  for (const c of callouts) {
-    const rp = toScreen(vis.refPts[c.idx].x, vis.refPts[c.idx].y);
-    const tp = toScreen(vis.targetPts[c.idx].x, vis.targetPts[c.idx].y);
-    const absM = Math.abs(c.delta);
-    ctx.beginPath();
-    ctx.moveTo(rp.sx, rp.sy);
-    ctx.lineTo(tp.sx, tp.sy);
-    ctx.strokeStyle = absM >= 0.25 ? '#38bdf8' : 'rgba(255,255,255,0.3)';
-    ctx.lineWidth = 2 * scaleUi;
-    ctx.stroke();
+  // 6. Entry / Apex / Exit callout pins (hidden while tracing walls)
+  if (wallStep === 'off') {
+    const callouts = [
+      { idx: analysis.entryIdx, name: '入弯', delta: diag.entry.deltaInsideM },
+      { idx: analysis.apexIdx, name: '弯心', delta: diag.apex.deltaInsideM },
+      { idx: analysis.exitIdx, name: '出弯', delta: diag.exit.deltaInsideM },
+    ];
+    for (const c of callouts) {
+      const rp = toScreen(vis.refPts[c.idx].x, vis.refPts[c.idx].y);
+      const tp = toScreen(vis.targetPts[c.idx].x, vis.targetPts[c.idx].y);
+      const absM = Math.abs(c.delta);
+      ctx.beginPath();
+      ctx.moveTo(rp.sx, rp.sy);
+      ctx.lineTo(tp.sx, tp.sy);
+      ctx.strokeStyle = absM >= 0.25 ? '#38bdf8' : 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 2 * scaleUi;
+      ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(rp.sx, rp.sy, 3.6 * scaleUi, 0, Math.PI * 2);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fill();
+      ctx.beginPath();
+      ctx.arc(rp.sx, rp.sy, 3.6 * scaleUi, 0, Math.PI * 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill();
 
-    const sp = analysis.spine[c.idx];
-    const outX = -sp.nx * analysis.insideSign;
-    const outY = sp.ny * analysis.insideSign;
-    const midX = (rp.sx + tp.sx) * 0.5 + outX * 26 * scaleUi;
-    const midY = (rp.sy + tp.sy) * 0.5 + outY * 26 * scaleUi;
-    const tag =
-      absM >= 0.22
-        ? `${c.name} ${c.delta > 0 ? '偏内' : '偏外'} ${absM.toFixed(1)}m`
-        : `${c.name} 重合`;
-    ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-    const tw = ctx.measureText(tag).width + 12 * scaleUi;
-    const bx = Math.max(8, Math.min(w - tw - 8, midX - tw * 0.5));
-    const by = Math.max(topSpace, Math.min(h - bottomSpace - 18, midY - 10 * scaleUi));
-    ctx.fillStyle = 'rgba(11, 11, 12, 0.88)';
-    ctx.strokeStyle = absM >= 0.35 ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255, 255, 255, 0.14)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(bx, by, tw, 18 * scaleUi, 3 * scaleUi);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = absM >= 0.35 ? '#7dd3fc' : '#a1a1aa';
+      const sp = analysis.spine[c.idx];
+      const outX = -sp.nx * analysis.insideSign;
+      const outY = sp.ny * analysis.insideSign;
+      const midX = (rp.sx + tp.sx) * 0.5 + outX * 26 * scaleUi;
+      const midY = (rp.sy + tp.sy) * 0.5 + outY * 26 * scaleUi;
+      const tag =
+        absM >= 0.22
+          ? `${c.name} ${c.delta > 0 ? '偏内' : '偏外'} ${absM.toFixed(1)}m`
+          : `${c.name} 重合`;
+      ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+      const tw = ctx.measureText(tag).width + 12 * scaleUi;
+      const bx = Math.max(8, Math.min(w - tw - 8, midX - tw * 0.5));
+      const by = Math.max(vp.topSpace, Math.min(h - vp.bottomSpace - 18, midY - 10 * scaleUi));
+      ctx.fillStyle = 'rgba(11, 11, 12, 0.88)';
+      ctx.strokeStyle = absM >= 0.35 ? 'rgba(56, 189, 248, 0.6)' : 'rgba(255, 255, 255, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw, 18 * scaleUi, 3 * scaleUi);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = absM >= 0.35 ? '#7dd3fc' : '#d4d4d8';
+      ctx.textAlign = 'left';
+      ctx.fillText(tag, bx + 6 * scaleUi, by + 12.5 * scaleUi);
+    }
+
+    // 7. Dual animated karts
+    const rNow = interpolateByTime(vis.refPts, timeSec);
+    const tNow = interpolateByTime(vis.targetPts, timeSec);
+    const rNext = interpolateByTime(vis.refPts, Math.min(vis.duration, timeSec + 0.08));
+    const tNext = interpolateByTime(vis.targetPts, Math.min(vis.duration, timeSec + 0.08));
+
+    const rPos = toScreen(rNow.x, rNow.y);
+    const rNPos = toScreen(rNext.x, rNext.y);
+    const tPos = toScreen(tNow.x, tNow.y);
+    const tNPos = toScreen(tNext.x, tNext.y);
+
+    drawKart(
+      ctx,
+      rPos.sx,
+      rPos.sy,
+      Math.atan2(rNPos.sy - rPos.sy, rNPos.sx - rPos.sx),
+      '#34d399',
+      refLabel,
+      scaleUi,
+      -1,
+    );
+    drawKart(
+      ctx,
+      tPos.sx,
+      tPos.sy,
+      Math.atan2(tNPos.sy - tPos.sy, tNPos.sx - tPos.sx),
+      '#f59e0b',
+      targetLabel,
+      scaleUi,
+      1,
+    );
+
+    // 8. Top Overlay Meta
+    ctx.fillStyle = 'rgba(11, 11, 12, 0.72)';
+    ctx.fillRect(0, 0, w, 30 * scaleUi);
+    ctx.font = `600 ${Math.round(11.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
     ctx.textAlign = 'left';
-    ctx.fillText(tag, bx + 6 * scaleUi, by + 12.5 * scaleUi);
+    ctx.fillStyle = '#d4d4d8';
+    const wallTag = analysis.hasCustomWalls
+      ? '已按卫星真实边界约束'
+      : satVisible
+        ? '已叠加真实卫星图（可点「描边界」锁定护栏）'
+        : satStatus.loading > 0
+          ? '正在加载真实卫星图…'
+          : `实跑分散 ${analysis.realSpreadM.toFixed(1)} m`;
+    ctx.fillText(`${wallTag} · ${analysis.realLaps.length} 圈`, 14 * scaleUi, 19 * scaleUi);
+
+    // 9. Bottom Compact Telemetry Strip + 5m Scale Bar
+    const hudY = h - 48 * scaleUi;
+    ctx.fillStyle = 'rgba(14, 14, 16, 0.92)';
+    ctx.fillRect(0, hudY, w, 48 * scaleUi);
+    ctx.fillStyle = '#1d1d21';
+    ctx.fillRect(0, hudY, w, 1);
+
+    ctx.textAlign = 'left';
+    ctx.font = `700 ${Math.round(17 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
+    ctx.fillStyle = '#34d399';
+    ctx.fillText(`${rNow.speedKmh.toFixed(1)}`, 14 * scaleUi, hudY + 22 * scaleUi);
+    ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+    ctx.fillStyle = '#71717a';
+    ctx.fillText(`${refLabel} km/h`, 14 * scaleUi, hudY + 38 * scaleUi);
+
+    ctx.font = `700 ${Math.round(17 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillText(`${tNow.speedKmh.toFixed(1)}`, 132 * scaleUi, hudY + 22 * scaleUi);
+    ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+    ctx.fillStyle = '#71717a';
+    ctx.fillText(`${targetLabel} km/h`, 132 * scaleUi, hudY + 38 * scaleUi);
+
+    const liveGapM = tNow.insideM - rNow.insideM;
+    const distGap = rNow.s - tNow.s;
+    ctx.textAlign = 'center';
+    ctx.font = `600 ${Math.round(12.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+    ctx.fillStyle = '#e4e4e7';
+    ctx.fillText(
+      Math.abs(liveGapM) >= 0.2
+        ? `横向差 ${liveGapM > 0 ? '偏内' : '偏外'} ${Math.abs(liveGapM).toFixed(1)} m`
+        : '当前位置走线贴合',
+      w * 0.54,
+      hudY + 20 * scaleUi,
+    );
+    ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+    ctx.fillStyle = distGap > 0.4 ? '#fb7185' : distGap < -0.4 ? '#34d399' : '#a1a1aa';
+    ctx.fillText(
+      distGap > 0.4
+        ? `落后 ${distGap.toFixed(1)} m`
+        : distGap < -0.4
+          ? `领先 ${Math.abs(distGap).toFixed(1)} m`
+          : '并驾齐驱',
+      w * 0.54,
+      hudY + 37 * scaleUi,
+    );
+
+    const barMeters = 5;
+    const barPx = Math.max(22 * scaleUi, Math.min(100 * scaleUi, barMeters * vp.scale));
+    const bx2 = w - 14 * scaleUi;
+    const bx1 = bx2 - barPx;
+    const by = hudY + 31 * scaleUi;
+    ctx.strokeStyle = '#71717a';
+    ctx.lineWidth = 1.8 * scaleUi;
+    ctx.beginPath();
+    ctx.moveTo(bx1, by - 4 * scaleUi);
+    ctx.lineTo(bx1, by);
+    ctx.lineTo(bx2, by);
+    ctx.lineTo(bx2, by - 4 * scaleUi);
+    ctx.stroke();
+    ctx.textAlign = 'right';
+    ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", sans-serif`;
+    ctx.fillStyle = '#71717a';
+    ctx.fillText(`比例尺 ${barMeters} m`, bx2, hudY + 18 * scaleUi);
   }
 
-  // 7. Dual animated karts
-  const rNow = interpolateByTime(vis.refPts, timeSec);
-  const tNow = interpolateByTime(vis.targetPts, timeSec);
-  const rNext = interpolateByTime(vis.refPts, Math.min(vis.duration, timeSec + 0.08));
-  const tNext = interpolateByTime(vis.targetPts, Math.min(vis.duration, timeSec + 0.08));
-
-  const rPos = toScreen(rNow.x, rNow.y);
-  const rNPos = toScreen(rNext.x, rNext.y);
-  const tPos = toScreen(tNow.x, tNow.y);
-  const tNPos = toScreen(tNext.x, tNext.y);
-
-  drawKart(
-    ctx,
-    rPos.sx,
-    rPos.sy,
-    Math.atan2(rNPos.sy - rPos.sy, rNPos.sx - rPos.sx),
-    '#34d399',
-    refLabel,
-    scaleUi,
-    -1,
-  );
-  drawKart(
-    ctx,
-    tPos.sx,
-    tPos.sy,
-    Math.atan2(tNPos.sy - tPos.sy, tNPos.sx - tPos.sx),
-    '#f59e0b',
-    targetLabel,
-    scaleUi,
-    1,
-  );
-
-  // 8. Top Overlay Meta
-  ctx.font = `600 ${Math.round(11.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#a1a1aa';
-  ctx.fillText(`实跑分散 ${analysis.realSpreadM.toFixed(1)} m · 共 ${analysis.realLaps.length} 圈真实轨迹`, 14 * scaleUi, 22 * scaleUi);
-
-  ctx.textAlign = 'right';
-  ctx.fillStyle = lateralMag > 1 ? '#fbbf24' : '#71717a';
-  ctx.fillText(
-    lateralMag > 1 ? `横向偏差 ${lateralMag}× 放大` : '1× 真实比例',
-    w - 14 * scaleUi,
-    22 * scaleUi,
-  );
-
-  // 9. Bottom Compact Telemetry Strip + 5m Scale Bar
-  const hudY = h - 48 * scaleUi;
-  ctx.fillStyle = '#0e0e10';
-  ctx.fillRect(0, hudY, w, 48 * scaleUi);
-  ctx.fillStyle = '#1d1d21';
-  ctx.fillRect(0, hudY, w, 1);
-
-  ctx.textAlign = 'left';
-  ctx.font = `700 ${Math.round(17 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
-  ctx.fillStyle = '#34d399';
-  ctx.fillText(`${rNow.speedKmh.toFixed(1)}`, 14 * scaleUi, hudY + 22 * scaleUi);
-  ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.fillStyle = '#71717a';
-  ctx.fillText(`${refLabel} km/h`, 14 * scaleUi, hudY + 38 * scaleUi);
-
-  ctx.font = `700 ${Math.round(17 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillText(`${tNow.speedKmh.toFixed(1)}`, 132 * scaleUi, hudY + 22 * scaleUi);
-  ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.fillStyle = '#71717a';
-  ctx.fillText(`${targetLabel} km/h`, 132 * scaleUi, hudY + 38 * scaleUi);
-
-  const liveGapM = tNow.insideM - rNow.insideM;
-  const distGap = rNow.s - tNow.s;
-  ctx.textAlign = 'center';
-  ctx.font = `600 ${Math.round(12.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.fillStyle = '#e4e4e7';
-  ctx.fillText(
-    Math.abs(liveGapM) >= 0.2
-      ? `横向差 ${liveGapM > 0 ? '偏内' : '偏外'} ${Math.abs(liveGapM).toFixed(1)} m`
-      : '当前位置走线贴合',
-    w * 0.54,
-    hudY + 20 * scaleUi,
-  );
-  ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.fillStyle = distGap > 0.4 ? '#fb7185' : distGap < -0.4 ? '#34d399' : '#a1a1aa';
-  ctx.fillText(
-    distGap > 0.4
-      ? `落后 ${distGap.toFixed(1)} m`
-      : distGap < -0.4
-        ? `领先 ${Math.abs(distGap).toFixed(1)} m`
-        : '并驾齐驱',
-    w * 0.54,
-    hudY + 37 * scaleUi,
-  );
-
-  // 5m scale bar
-  const barMeters = 5;
-  const barPx = Math.max(22 * scaleUi, Math.min(100 * scaleUi, barMeters * scale));
-  const bx2 = w - 14 * scaleUi;
-  const bx1 = bx2 - barPx;
-  const by = hudY + 31 * scaleUi;
-  ctx.strokeStyle = '#71717a';
-  ctx.lineWidth = 1.8 * scaleUi;
-  ctx.beginPath();
-  ctx.moveTo(bx1, by - 4 * scaleUi);
-  ctx.lineTo(bx1, by);
-  ctx.lineTo(bx2, by);
-  ctx.lineTo(bx2, by - 4 * scaleUi);
-  ctx.stroke();
-  ctx.textAlign = 'right';
-  ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", sans-serif`;
-  ctx.fillStyle = '#71717a';
-  ctx.fillText(`比例尺 ${barMeters} m`, bx2, hudY + 18 * scaleUi);
+  return vp;
 }
 
 function buildActionPlan(
@@ -516,7 +653,6 @@ function buildActionPlan(
   const actions: { tag: string; title: string; detail: string }[] = [];
   const refName = isAiMode ? 'AI 赛车线' : `L${refLap.lapNumber}`;
 
-  // 1. Line adjustment action
   if (diag.entry.deltaInsideM >= 0.35) {
     actions.push({
       tag: '入弯走线',
@@ -549,7 +685,6 @@ function buildActionPlan(
     });
   }
 
-  // 2. Speed / rhythm / coasting action
   const minGap = refLap.minSpeedKmh - targetLap.minSpeedKmh;
   const idealMinGap = corner.idealMinSpeedKmh - targetLap.minSpeedKmh;
   if (corner.targetCoastingSeconds >= 0.28) {
@@ -580,7 +715,6 @@ function buildActionPlan(
     });
   }
 
-  // 3. Exit target action
   const exitGap = Math.max(
     refLap.exitSpeedKmh - targetLap.exitSpeedKmh,
     corner.idealExitSpeedKmh - targetLap.exitSpeedKmh,
@@ -603,6 +737,19 @@ function buildActionPlan(
 
 export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const [mode, setMode] = useState<CompareMode>('multi');
+  const [satProvider, setSatProvider] = useState<SatelliteProvider>(() =>
+    inChinaBounds(session.originLat, session.originLon) ? 'gaode' : 'esri',
+  );
+  const [satOffset, setSatOffset] = useState<SatelliteOffset>(() =>
+    loadSatelliteOffset(session.originLat, session.originLon),
+  );
+  const [customWalls, setCustomWalls] = useState<CustomCornerWalls | null>(() =>
+    loadCornerWalls(session.originLat, session.originLon, corner.id),
+  );
+  const [wallStep, setWallStep] = useState<WallEditStep>('off');
+  const [draftWalls, setDraftWalls] = useState<CustomCornerWalls>({ inner: [], outer: [] });
+  const [tileTick, setTileTick] = useState(0);
+
   const [trackWidthM, setTrackWidthM] = useState<number>(7);
   const [lateralMag, setLateralMag] = useState<number>(1);
   const [showAllLaps, setShowAllLaps] = useState<boolean>(true);
@@ -614,11 +761,38 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const [exportError, setExportError] = useState<string>('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<CanvasViewport | null>(null);
   const { w: wrapW, h: wrapH } = usePlotSize(wrapRef);
 
+  // Subscribe to async satellite tile loads
+  useEffect(() => subscribeTileUpdates(() => setTileTick((t) => t + 1)), []);
+
+  // Reload per-track offset & per-corner custom walls when switching session/corner
+  useEffect(() => {
+    setSatOffset(loadSatelliteOffset(session.originLat, session.originLon));
+  }, [session.originLat, session.originLon]);
+
+  useEffect(() => {
+    setCustomWalls(loadCornerWalls(session.originLat, session.originLon, corner.id));
+    setWallStep('off');
+  }, [session.originLat, session.originLon, corner.id]);
+
+  const nudgeSat = (dx: number, dy: number) => {
+    setSatOffset((prev) => {
+      const next = { dxM: +(prev.dxM + dx).toFixed(2), dyM: +(prev.dyM + dy).toFixed(2) };
+      saveSatelliteOffset(session.originLat, session.originLon, next);
+      return next;
+    });
+  };
+  const resetSatOffset = () => {
+    const zero = { dxM: 0, dyM: 0 };
+    setSatOffset(zero);
+    saveSatelliteOffset(session.originLat, session.originLon, zero);
+  };
+
   const analysis = useMemo(
-    () => buildCornerLineAnalysis(session, corner, trackWidthM),
-    [session, corner, trackWidthM],
+    () => buildCornerLineAnalysis(session, corner, trackWidthM, customWalls),
+    [session, corner, trackWidthM, customWalls],
   );
 
   const [lapA, setLapA] = useState<number | null>(null);
@@ -677,9 +851,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
         : '标杆圈';
   const targetLabel = targetLine ? `L${targetLine.lapNumber}` : '对比圈';
 
-  // Playback loop (guarded for headless test environment)
+  // Playback loop
   useEffect(() => {
-    if (!playing || !vis) return;
+    if (!playing || !vis || wallStep !== 'off') return;
     if (!canvasRef.current?.getContext('2d')) return;
     let raf = 0;
     let last = performance.now();
@@ -694,9 +868,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, rate, vis]);
+  }, [playing, rate, vis, wallStep]);
 
-  // Responsive canvas drawing fitted to exact wrap dimensions
+  // Draw canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !analysis || !vis || !diag) return;
@@ -711,10 +885,11 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     }
     ctx.save();
     ctx.scale(dpr, dpr);
-    renderCornerFrame(
+    viewportRef.current = renderCornerFrame(
       ctx,
       cssW,
       cssH,
+      session,
       analysis,
       vis,
       diag,
@@ -722,10 +897,72 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
       targetLabel,
       showAllLaps,
       lateralMag,
+      satProvider,
+      satOffset,
+      wallStep !== 'off' ? draftWalls : null,
+      wallStep,
       Math.min(vis.duration, timeSec),
+      false,
     );
     ctx.restore();
-  }, [analysis, vis, diag, refLabel, targetLabel, showAllLaps, lateralMag, timeSec, wrapW, wrapH]);
+  }, [
+    session,
+    analysis,
+    vis,
+    diag,
+    refLabel,
+    targetLabel,
+    showAllLaps,
+    lateralMag,
+    satProvider,
+    satOffset,
+    draftWalls,
+    wallStep,
+    timeSec,
+    wrapW,
+    wrapH,
+    tileTick,
+  ]);
+
+  const handleCanvasClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (wallStep === 'off' || !viewportRef.current || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const vp = viewportRef.current;
+    const wx = vp.cx + (sx - vp.w * 0.5) / vp.scale;
+    const wy = vp.cy - (sy - vp.centerScreenY) / vp.scale;
+    setDraftWalls((prev) => ({
+      ...prev,
+      [wallStep]: [...prev[wallStep], { x: wx, y: wy }],
+    }));
+  };
+
+  const startWallTrace = () => {
+    setPlaying(false);
+    setLateralMag(1);
+    if (satProvider === 'none') {
+      setSatProvider(inChinaBounds(session.originLat, session.originLon) ? 'gaode' : 'esri');
+    }
+    setDraftWalls(customWalls ? structuredClone(customWalls) : { inner: [], outer: [] });
+    setWallStep('inner');
+  };
+
+  const commitWallTrace = () => {
+    if (draftWalls.inner.length >= 2 && draftWalls.outer.length >= 2) {
+      setCustomWalls(draftWalls);
+      saveCornerWalls(session.originLat, session.originLon, corner.id, draftWalls);
+      setMode('ai');
+    }
+    setWallStep('off');
+  };
+
+  const clearCustomWalls = () => {
+    setCustomWalls(null);
+    setDraftWalls({ inner: [], outer: [] });
+    saveCornerWalls(session.originLat, session.originLon, corner.id, null);
+    setWallStep('off');
+  };
 
   const handleExportVideo = async () => {
     if (!analysis || !vis || !diag || exporting) return;
@@ -759,6 +996,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           ctx,
           W,
           H,
+          session,
           analysis,
           vis,
           diag,
@@ -766,7 +1004,12 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           targetLabel,
           showAllLaps,
           lateralMag,
+          satProvider,
+          satOffset,
+          null,
+          'off',
           simT,
+          true,
         );
         await source.add(f / fps, 1 / fps);
         if (f % 6 === 0) setExportPct(Math.round((f / totalFrames) * 100));
@@ -781,7 +1024,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `ApexKart-${corner.id}-multi-lap.mp4`;
+      a.download = `ApexKart-${corner.id}-line.mp4`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 15000);
       setExportPct(100);
@@ -804,10 +1047,10 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
 
   return (
     <>
-      {/* Center Column: Real Multi-Lap Corner Comparison Canvas */}
+      {/* Center Column: Real Satellite + Multi-Lap & AI Racing-Line Canvas */}
       <section className="coach-sim-panel" aria-label="AI 走线对比演示">
         <div className="coach-sim-toolbar">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
               <Sparkles size={14} className="text-amber-400" />
               AI 走线对比演示 · {corner.name}
@@ -822,7 +1065,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
             </div>
             {mode === 'multi' && (
               <label className="coach-inline-ctl">
-                <span className="text-emerald-400">绿线</span>
+                <span className="text-emerald-400">绿</span>
                 <select
                   aria-label="选择标杆实跑圈"
                   value={refLine.lapNumber}
@@ -837,7 +1080,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
               </label>
             )}
             <label className="coach-inline-ctl">
-              <span className="text-amber-400">{mode === 'ai' ? '你的圈' : '黄线'}</span>
+              <span className="text-amber-400">{mode === 'ai' ? '圈' : '黄'}</span>
               <select
                 aria-label="选择对比实跑圈"
                 value={targetLine.lapNumber}
@@ -853,6 +1096,33 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <label className="coach-inline-ctl" title="切换真实卫星底图源（高德 GCJ-02 / Esri WGS-84）">
+              <Globe size={12} className="text-sky-400" />
+              <select
+                aria-label="真实卫星地图"
+                value={satProvider}
+                onChange={(e) => {
+                  const next = e.target.value as SatelliteProvider;
+                  setSatProvider(next);
+                  if (next !== 'none') setLateralMag(1);
+                }}
+              >
+                <option value="gaode">高德卫星</option>
+                <option value="esri">Esri 卫星</option>
+                <option value="none">纯黑底图</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              className={'coach-inline-ctl' + (analysis.hasCustomWalls || wallStep !== 'off' ? ' is-active' : '')}
+              onClick={() => (wallStep === 'off' ? startWallTrace() : setWallStep('off'))}
+              title="照着卫星图点选真实内侧路肩与外侧护栏，让 AI 赛车线严格贴合真实赛道空间"
+            >
+              <PenTool size={12} />
+              <span>{analysis.hasCustomWalls ? '已标边界' : '描边界'}</span>
+            </button>
+
             <label className="coach-inline-ctl" title="叠加本场所有有效圈真实 GPS 轨迹（绿快→红慢）">
               <input
                 type="checkbox"
@@ -860,7 +1130,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 onChange={(e) => setShowAllLaps(e.target.checked)}
               />
               <Layers size={12} />
-              <span>全部 {analysis.realLaps.length} 圈</span>
+              <span>{analysis.realLaps.length}圈</span>
             </label>
 
             <div className="segmented-tabs" role="group" aria-label="横向走线差放大倍率">
@@ -869,43 +1139,124 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                   key={m}
                   aria-pressed={lateralMag === m}
                   onClick={() => setLateralMag(m)}
-                  title={m === 1 ? '1× 真实几何比例' : `横向偏差放大 ${m} 倍，便于看清细微走线差`}
+                  title={m === 1 ? '1× 真实比例（显示卫星底图）' : `横向放大 ${m}×（纯黑矢量模式）`}
                 >
                   {m}×
                 </button>
               ))}
             </div>
 
-            <label className="coach-inline-ctl" title="按实际赛道宽度微调底图">
-              <span>路宽</span>
-              <select
-                aria-label="赛道宽度"
-                value={trackWidthM}
-                onChange={(e) => setTrackWidthM(+e.target.value)}
-              >
-                {[6, 7, 8, 10].map((w) => (
-                  <option key={w} value={w}>
-                    {w}m
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!analysis.hasCustomWalls && satProvider === 'none' && (
+              <label className="coach-inline-ctl" title="按实际赛道宽度微调底图">
+                <span>宽</span>
+                <select
+                  aria-label="赛道宽度"
+                  value={trackWidthM}
+                  onChange={(e) => setTrackWidthM(+e.target.value)}
+                >
+                  {[6, 7, 8, 10].map((w) => (
+                    <option key={w} value={w}>
+                      {w}m
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <button
               className="coach-export-btn"
               onClick={handleExportVideo}
               disabled={exporting}
-              title="将本弯实跑走线对比导出为 MP4 视频"
+              title="将本弯走线对比导出为 MP4 视频"
             >
-              <Download size={13} />
-              {exporting ? `${exportPct}%` : '导出视频'}
+              <Download size={12} />
+              {exporting ? `${exportPct}%` : '导出'}
             </button>
           </div>
         </div>
 
-        {/* Flex-filling Canvas */}
+        {/* Flex-filling Canvas with Satellite Micro-Align & Wall-Tracing Overlays */}
         <div ref={wrapRef} className="sim-canvas-wrap">
-          <canvas ref={canvasRef} className="w-full h-full block" />
+          <canvas
+            ref={canvasRef}
+            onClick={handleCanvasClick}
+            className={'w-full h-full block' + (wallStep !== 'off' ? ' cursor-crosshair' : '')}
+          />
+
+          {/* Compact floating satellite alignment nudge pill */}
+          {satProvider !== 'none' && lateralMag === 1 && wallStep === 'off' && (
+            <div className="sat-nudge-pill" title="若卫星图与 GPS 存在 1~3 米偏移，点击微调并自动为本赛道保存">
+              <span>对齐底图</span>
+              <button type="button" onClick={() => nudgeSat(-0.5, 0)}>←</button>
+              <button type="button" onClick={() => nudgeSat(0, 0.5)}>↑</button>
+              <button type="button" onClick={() => nudgeSat(0, -0.5)}>↓</button>
+              <button type="button" onClick={() => nudgeSat(0.5, 0)}>→</button>
+              {(satOffset.dxM !== 0 || satOffset.dyM !== 0) && (
+                <button type="button" onClick={resetSatOffset} className="text-amber-400">
+                  归零
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Floating interactive real-wall tracing guide */}
+          {wallStep !== 'off' && (
+            <div className="wall-trace-banner">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong className={wallStep === 'inner' ? 'text-rose-400' : 'text-sky-400'}>
+                  {wallStep === 'inner'
+                    ? `① 点击卫星图沿【内侧路肩】点 3~8 个点（已点 ${draftWalls.inner.length}）`
+                    : `② 点击卫星图沿【外侧护栏】点 3~8 个点（已点 ${draftWalls.outer.length}）`}
+                </strong>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftWalls((p) => ({
+                      ...p,
+                      [wallStep]: p[wallStep].slice(0, -1),
+                    }))
+                  }
+                  disabled={draftWalls[wallStep].length === 0}
+                >
+                  撤销点
+                </button>
+                {wallStep === 'inner' ? (
+                  <button
+                    type="button"
+                    className="is-primary"
+                    disabled={draftWalls.inner.length < 2}
+                    onClick={() => setWallStep('outer')}
+                  >
+                    下一步：描外侧护栏
+                  </button>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => setWallStep('inner')}>
+                      回内侧
+                    </button>
+                    <button
+                      type="button"
+                      className="is-primary"
+                      disabled={draftWalls.inner.length < 2 || draftWalls.outer.length < 2}
+                      onClick={commitWallTrace}
+                    >
+                      保存并重算 AI 线
+                    </button>
+                  </>
+                )}
+                {analysis.hasCustomWalls && (
+                  <button type="button" onClick={clearCustomWalls} className="text-rose-400">
+                    清除边界
+                  </button>
+                )}
+                <button type="button" onClick={() => setWallStep('off')}>
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Bottom Playback & Lap Ranking Bar */}
@@ -985,7 +1336,6 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
 
       {/* Right Column: Actionable AI Coaching & Real 3-Phase Diagnostics */}
       <aside className="coach-advice-rail" aria-label="AI 提速方案与三段走线诊断">
-        {/* Hero Gain Card */}
         <div className="coach-advice-hero">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-400">
@@ -1019,7 +1369,6 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           <p className="text-xs leading-relaxed text-neutral-300">{diag.summaryAction}</p>
         </div>
 
-        {/* Real 3-Phase Line & Speed Breakdown */}
         <div className="coach-advice-block">
           <div className="coach-block-title">
             三段实测对比（L{targetLine.lapNumber} vs {mode === 'ai' ? 'AI 赛车线' : `L${refLine.lapNumber}`}）
@@ -1082,7 +1431,6 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           </div>
         </div>
 
-        {/* Actionable AI Coaching Steps */}
         <div className="coach-advice-block coach-actions-scroll">
           <div className="coach-block-title">
             <Flame size={13} className="text-amber-400" />

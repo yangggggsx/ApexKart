@@ -1,6 +1,12 @@
 import { usePlotSize } from './usePlotSize';
 import React, { useEffect, useRef, useState } from 'react';
 import { AlignedPoint, CornerSegment, StartFinishLine } from '../telemetry/types';
+import {
+  drawSatelliteLayer,
+  loadSatelliteOffset,
+  subscribeTileUpdates,
+  type SatelliteProvider,
+} from '../telemetry/satelliteTiles';
 
 export type TrackColorMode = 'speed' | 'delta' | 'pedal' | 'latg';
 
@@ -8,6 +14,9 @@ interface TrackMapCanvasProps {
   alignedPoints: AlignedPoint[];
   corners: CornerSegment[];
   startFinishLine: StartFinishLine;
+  originLat?: number;
+  originLon?: number;
+  satelliteProvider?: SatelliteProvider;
   colorMode: TrackColorMode;
   activeS: number | null;
   focusedCornerId: string | null;
@@ -50,6 +59,9 @@ export const TrackMapCanvas: React.FC<TrackMapCanvasProps> = ({
   alignedPoints,
   corners,
   startFinishLine,
+  originLat,
+  originLon,
+  satelliteProvider = 'none',
   colorMode,
   activeS,
   focusedCornerId,
@@ -62,7 +74,13 @@ export const TrackMapCanvas: React.FC<TrackMapCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { w, h } = usePlotSize(containerRef);
   const [gateClick1, setGateClick1] = useState<{ x: number; y: number } | null>(null);
+  const [tileTick, setTileTick] = useState(0);
   const turnLabels = useRef<{ x: number; y: number; id: string }[]>([]);
+
+  useEffect(() => {
+    if (satelliteProvider === 'none') return;
+    return subscribeTileUpdates(() => setTileTick((t) => t + 1));
+  }, [satelliteProvider]);
   const transformRef = useRef<{
     scale: number;
     cx: number;
@@ -122,6 +140,32 @@ export const TrackMapCanvas: React.FC<TrackMapCanvasProps> = ({
       sx: w * 0.5 + (wx - cx) * scale,
       sy: h * 0.5 - (wy - cy) * scale,
     });
+    const screenToWorld = (sx: number, sy: number) => ({
+      wx: cx + (sx - w * 0.5) / scale,
+      wy: cy - (sy - h * 0.5) / scale,
+    });
+
+    let satDrawn = 0;
+    if (
+      satelliteProvider !== 'none' &&
+      originLat !== undefined &&
+      originLon !== undefined
+    ) {
+      const res = drawSatelliteLayer({
+        ctx,
+        w,
+        h,
+        originLat,
+        originLon,
+        provider: satelliteProvider,
+        offset: loadSatelliteOffset(originLat, originLon),
+        toScreen,
+        screenToWorld,
+        metersPerPx: 1 / Math.max(0.1, scale),
+        dimAlpha: 0.34,
+      });
+      satDrawn = res.drawn;
+    }
 
     ctx.fillStyle = '#929eaf';
     ctx.textAlign = 'center';
@@ -134,22 +178,24 @@ export const TrackMapCanvas: React.FC<TrackMapCanvasProps> = ({
     ctx.lineTo(w - 23, 34);
     ctx.closePath();
     ctx.fill();
-    // Track asphalt ribbon under reference line
-    ctx.beginPath();
-    alignedPoints.forEach((p, i) => {
-      const { sx, sy } = toScreen(p.refX, p.refY);
-      if (i === 0) ctx.moveTo(sx, sy);
-      else ctx.lineTo(sx, sy);
-    });
+    // Track asphalt ribbon under reference line (hidden when real satellite map is visible)
     const road = focused ? Math.max(14, Math.min(48, scale * 6)) : w < 385 ? 8 : 11;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#51545a';
-    ctx.lineWidth = road;
-    ctx.stroke();
-    ctx.strokeStyle = '#2b2d31';
-    ctx.lineWidth = road - 2;
-    ctx.stroke();
+    if (!satDrawn) {
+      ctx.beginPath();
+      alignedPoints.forEach((p, i) => {
+        const { sx, sy } = toScreen(p.refX, p.refY);
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#51545a';
+      ctx.lineWidth = road;
+      ctx.stroke();
+      ctx.strokeStyle = '#2b2d31';
+      ctx.lineWidth = road - 2;
+      ctx.stroke();
+    }
     // Reference racing line (dashed cyan-slate)
     ctx.save();
     ctx.setLineDash([5, 5]);
@@ -316,6 +362,10 @@ export const TrackMapCanvas: React.FC<TrackMapCanvasProps> = ({
     activeS,
     focusedCornerId,
     gateClick1,
+    originLat,
+    originLon,
+    satelliteProvider,
+    tileTick,
   ]);
 
   const screenToWorld = (clientX: number, clientY: number) => {

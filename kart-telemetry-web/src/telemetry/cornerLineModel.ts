@@ -6,6 +6,7 @@ import type {
   ProcessedSample,
   SessionAnalytics,
 } from './types';
+import type { CustomCornerWalls } from './satelliteTiles';
 
 export interface SpineSample {
   s: number;
@@ -87,6 +88,7 @@ export interface CornerLineAnalysis {
   /** +1 if corner turns left (inside is +n), -1 if right (inside is -n) */
   insideSign: 1 | -1;
   trackWidthM: number;
+  hasCustomWalls: boolean;
   /** Max real GPS lateral spread observed across all valid laps in this corner */
   realSpreadM: number;
   spine: SpineSample[];
@@ -484,10 +486,68 @@ function solveGeometricAiLine(
   };
 }
 
+function projectWallPolylineToInside(
+  wallPts: { x: number; y: number }[],
+  rawSpine: { x: number; y: number; nx: number; ny: number }[],
+  insideSign: 1 | -1,
+): number[] | null {
+  if (wallPts.length < 2 || rawSpine.length < 2) return null;
+  const n = rawSpine.length;
+  const anchors: { idx: number; inside: number }[] = [];
+
+  for (const pt of wallPts) {
+    let bestIdx = 0;
+    let bestD2 = Infinity;
+    for (let i = 0; i < n; i++) {
+      const dx = pt.x - rawSpine[i].x;
+      const dy = pt.y - rawSpine[i].y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    const sp = rawSpine[bestIdx];
+    const off = (pt.x - sp.x) * sp.nx + (pt.y - sp.y) * sp.ny;
+    anchors.push({ idx: bestIdx, inside: off * insideSign });
+  }
+
+  anchors.sort((a, b) => a.idx - b.idx);
+  // Collapse duplicate indices by averaging
+  const merged: { idx: number; inside: number }[] = [];
+  for (const a of anchors) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.idx === a.idx) {
+      prev.inside = 0.5 * (prev.inside + a.inside);
+    } else {
+      merged.push({ ...a });
+    }
+  }
+  if (merged.length < 2) return null;
+
+  const out = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    if (i <= merged[0].idx) {
+      out[i] = merged[0].inside;
+    } else if (i >= merged[merged.length - 1].idx) {
+      out[i] = merged[merged.length - 1].inside;
+    } else {
+      let k = 0;
+      while (k < merged.length - 2 && merged[k + 1].idx < i) k++;
+      const a = merged[k];
+      const b = merged[k + 1];
+      const u = (i - a.idx) / Math.max(1, b.idx - a.idx);
+      out[i] = a.inside + (b.inside - a.inside) * u;
+    }
+  }
+  return smoothArray(out, 2, 1);
+}
+
 export function buildCornerLineAnalysis(
   session: SessionAnalytics,
   corner: CornerSegment,
   requestedTrackWidthM = 8.0,
+  customWalls?: CustomCornerWalls | null,
 ): CornerLineAnalysis | null {
   const maxS = session.alignedPoints.at(-1)?.s ?? 0;
   const startS = Math.max(0, corner.entryS - 24);
@@ -610,47 +670,82 @@ export function buildCornerLineAnalysis(
     realSpreadM = Math.max(realSpreadM, maxIn - minIn);
   }
 
-  const trackWidthM = Math.max(requestedTrackWidthM, realSpreadM + 2.2);
-  const halfW = trackWidthM * 0.5;
-  const cornerLenS = Math.max(14, corner.exitS - corner.entryS);
-  const sigma = Math.max(10, cornerLenS * 0.48);
+  let trackWidthM = Math.max(requestedTrackWidthM, realSpreadM + 2.2);
+  let hasCustomWalls = false;
+  let spine: SpineSample[];
 
-  // Position asphalt corridor realistically: apex hugs inside kerb, entry/exit sit near outside kerb
-  const rawCenterInside = new Array<number>(n);
-  for (let i = 0; i < n; i++) {
-    const ds = rawSpine[i].s - corner.apexS;
-    const apexW = Math.exp(-0.5 * (ds / sigma) * (ds / sigma));
-    const centerAtApex = innerEnv[i] + 1.15 - halfW;
-    const centerAtStraight = outerEnv[i] - 1.25 + halfW;
-    rawCenterInside[i] = apexW * centerAtApex + (1 - apexW) * centerAtStraight;
-  }
+  const customInner = customWalls
+    ? projectWallPolylineToInside(customWalls.inner, rawSpine, insideSign)
+    : null;
+  const customOuter = customWalls
+    ? projectWallPolylineToInside(customWalls.outer, rawSpine, insideSign)
+    : null;
 
-  let smoothCenterInside = smoothArray(rawCenterInside, Math.max(4, Math.floor(n / 7)), 3);
-  // Guarantee every real GPS lap stays comfortably inside the asphalt edges
-  for (let i = 0; i < n; i++) {
-    const minCenter = innerEnv[i] + 0.7 - halfW;
-    const maxCenter = outerEnv[i] - 0.7 + halfW;
-    if (minCenter <= maxCenter) {
-      smoothCenterInside[i] = clamp(smoothCenterInside[i], minCenter, maxCenter);
-    } else {
-      smoothCenterInside[i] = 0.5 * (innerEnv[i] + outerEnv[i]);
+  if (customInner && customOuter) {
+    hasCustomWalls = true;
+    let widthSum = 0;
+    spine = rawSpine.map((sp, i) => {
+      const inVal = Math.max(customInner[i], customOuter[i]);
+      const outVal = Math.min(customInner[i], customOuter[i]);
+      const safeIn = inVal - outVal < 2.6 ? 0.5 * (inVal + outVal) + 1.3 : inVal;
+      const safeOut = inVal - outVal < 2.6 ? 0.5 * (inVal + outVal) - 1.3 : outVal;
+      widthSum += safeIn - safeOut;
+      const cOff = 0.5 * (safeIn + safeOut) * insideSign;
+      const innerEdgeOff = safeIn * insideSign;
+      const outerEdgeOff = safeOut * insideSign;
+      return {
+        ...sp,
+        corridorCenterOff: cOff,
+        leftEdgeOff: Math.max(innerEdgeOff, outerEdgeOff),
+        rightEdgeOff: Math.min(innerEdgeOff, outerEdgeOff),
+        innerEdgeOff,
+        outerEdgeOff,
+      };
+    });
+    trackWidthM = widthSum / n;
+  } else {
+    const halfW = trackWidthM * 0.5;
+    const cornerLenS = Math.max(14, corner.exitS - corner.entryS);
+    const sigma = Math.max(10, cornerLenS * 0.48);
+
+    // Position asphalt corridor realistically: apex hugs inside kerb; straight outer wall sits tight
+    // against tightly-parallel exit/entry trajectories so we don't invent road beyond real barriers.
+    const rawCenterInside = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const ds = rawSpine[i].s - corner.apexS;
+      const apexW = Math.exp(-0.5 * (ds / sigma) * (ds / sigma));
+      const centerAtApex = innerEnv[i] + 1.05 - halfW;
+      const centerAtStraight = outerEnv[i] - 0.85 + halfW;
+      rawCenterInside[i] = apexW * centerAtApex + (1 - apexW) * centerAtStraight;
     }
-  }
-  smoothCenterInside = smoothArray(smoothCenterInside, 2, 1);
 
-  const spine: SpineSample[] = rawSpine.map((sp, i) => {
-    const cOff = smoothCenterInside[i] * insideSign;
-    const innerEdgeOff = (smoothCenterInside[i] + halfW) * insideSign;
-    const outerEdgeOff = (smoothCenterInside[i] - halfW) * insideSign;
-    return {
-      ...sp,
-      corridorCenterOff: cOff,
-      leftEdgeOff: Math.max(innerEdgeOff, outerEdgeOff),
-      rightEdgeOff: Math.min(innerEdgeOff, outerEdgeOff),
-      innerEdgeOff,
-      outerEdgeOff,
-    };
-  });
+    let smoothCenterInside = smoothArray(rawCenterInside, Math.max(4, Math.floor(n / 7)), 3);
+    // Guarantee every real GPS lap stays comfortably inside the asphalt edges
+    for (let i = 0; i < n; i++) {
+      const minCenter = innerEnv[i] + 0.65 - halfW;
+      const maxCenter = outerEnv[i] - 0.65 + halfW;
+      if (minCenter <= maxCenter) {
+        smoothCenterInside[i] = clamp(smoothCenterInside[i], minCenter, maxCenter);
+      } else {
+        smoothCenterInside[i] = 0.5 * (innerEnv[i] + outerEnv[i]);
+      }
+    }
+    smoothCenterInside = smoothArray(smoothCenterInside, 2, 1);
+
+    spine = rawSpine.map((sp, i) => {
+      const cOff = smoothCenterInside[i] * insideSign;
+      const innerEdgeOff = (smoothCenterInside[i] + halfW) * insideSign;
+      const outerEdgeOff = (smoothCenterInside[i] - halfW) * insideSign;
+      return {
+        ...sp,
+        corridorCenterOff: cOff,
+        leftEdgeOff: Math.max(innerEdgeOff, outerEdgeOff),
+        rightEdgeOff: Math.min(innerEdgeOff, outerEdgeOff),
+        innerEdgeOff,
+        outerEdgeOff,
+      };
+    });
+  }
 
   const bestReal = realLaps[0];
   const aiLine = solveGeometricAiLine(
@@ -676,6 +771,7 @@ export function buildCornerLineAnalysis(
     corner,
     insideSign,
     trackWidthM,
+    hasCustomWalls,
     realSpreadM,
     spine,
     entryIdx,

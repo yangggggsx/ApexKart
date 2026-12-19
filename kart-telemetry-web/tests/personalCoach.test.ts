@@ -13,6 +13,7 @@ import {
   buildCornerLineAnalysis,
   diagnoseLineComparison,
 } from '../src/telemetry/cornerLineModel';
+import { lonLatToTile, tileToLonLat, wgs84ToGcj02 } from '../src/telemetry/satelliteTiles';
 import { run, sample } from './helpers';
 
 const s = run(),
@@ -223,5 +224,35 @@ describe('leave-one-out learning and retest isolation', () => {
     expect(diag.apex.refRadiusM).toBeGreaterThan(3);
     expect(diag.apex.targetRadiusM).toBeGreaterThan(3);
     expect(diag.summaryAction.length).toBeGreaterThan(5);
+  });
+  it('converts WGS84/GCJ02 & Mercator tiles accurately and constrains AI line inside custom walls', () => {
+    const gcj = wgs84ToGcj02(30.58, 114.22);
+    expect(Math.abs(gcj.lat - 30.58)).toBeLessThan(0.01);
+    expect(Math.abs(gcj.lon - 114.22)).toBeGreaterThan(0.001);
+    const tile = lonLatToTile(114.22, 30.58, 18);
+    const back = tileToLonLat(tile.x, tile.y, 18);
+    expect(back.lon).toBeCloseTo(114.22, 6);
+    expect(back.lat).toBeCloseTo(30.58, 6);
+
+    const corner = s.corners[0];
+    const base = buildCornerLineAnalysis(s, corner, 8)!;
+    // Build narrow real custom walls (+/- 2.2m around corridor center) and verify AI line stays strictly inside
+    const inner = base.spine.map((sp) => ({
+      x: sp.x + sp.nx * (sp.corridorCenterOff + 2.2 * base.insideSign),
+      y: sp.y + sp.ny * (sp.corridorCenterOff + 2.2 * base.insideSign),
+    }));
+    const outer = base.spine.map((sp) => ({
+      x: sp.x + sp.nx * (sp.corridorCenterOff - 2.2 * base.insideSign),
+      y: sp.y + sp.ny * (sp.corridorCenterOff - 2.2 * base.insideSign),
+    }));
+    const constrained = buildCornerLineAnalysis(s, corner, 8, { inner, outer })!;
+    expect(constrained.hasCustomWalls).toBe(true);
+    expect(constrained.trackWidthM).toBeCloseTo(4.4, 1);
+    for (let i = 0; i < constrained.spine.length; i++) {
+      const sp = constrained.spine[i];
+      const off = constrained.aiLine.points[i].offsetM;
+      expect(off).toBeGreaterThanOrEqual(sp.rightEdgeOff);
+      expect(off).toBeLessThanOrEqual(sp.leftEdgeOff);
+    }
   });
 });
