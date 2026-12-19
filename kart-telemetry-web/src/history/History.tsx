@@ -1,20 +1,35 @@
 import { preview } from './preview';
 import { useState, useRef } from 'react';
-import { Archive, Download, Upload, Flag, Timer, Trash2 } from 'lucide-react';
+import {
+  Archive,
+  ArrowUpRight,
+  Download,
+  Flag,
+  Play,
+  Plus,
+  Sparkles,
+  Timer,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { TrackSketch } from '../components/TrackEditor';
 import { type Catalog, type Course, type Entry, chronological, rank, validDay } from './model';
 import { download, edit, remove, restore } from './storage';
 import { reopen, type Loaded } from './useArchive';
 import { Trend, Delta, seconds } from './Trend';
+
 type Props = {
   data: Catalog;
   current?: Entry;
   unavailable?: string;
   refresh: () => Promise<void>;
   load: (s: Loaded) => void;
+  onUpload?: () => void;
+  onTrySample?: () => void;
 };
 type Action = (fn: () => Promise<string>) => void;
 const label = (e: Entry) => e.day + ' · ' + e.fileName + ' · ' + seconds(e.pb);
+
 async function exportFile() {
   const text = await download();
   const a = document.createElement('a');
@@ -22,11 +37,21 @@ async function exportFile() {
   a.download = 'ApexKart-' + new Date().toISOString().slice(0, 10) + '.json';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 15000);
-  return '备份已生成，包含原始 GPS 轨迹，请妥善保管。';
+  return '备份已导出。';
 }
-export function History({ data, current, refresh, load, unavailable }: Props) {
+
+export function History({
+  data,
+  current,
+  refresh,
+  load,
+  unavailable,
+  onUpload,
+  onTrySample,
+}: Props) {
   const [demo, setDemo] = useState<ReturnType<typeof preview>>();
   const [courseId, setCourse] = useState(current?.trackId);
+  const [showAllCourses, setShowAllCourses] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -34,6 +59,7 @@ export function History({ data, current, refresh, load, unavailable }: Props) {
   const course =
     data.courses.find((c) => c.id === courseId) ??
     data.courses.find((c) => c.id === rows.at(-1)?.trackId);
+
   const act: Action = async (fn) => {
     if (busy) return;
     setBusy(true);
@@ -43,117 +69,175 @@ export function History({ data, current, refresh, load, unavailable }: Props) {
       await refresh();
       setMessage(result);
     } catch (e) {
-      setMessage('操作未完成。' + (e instanceof Error ? e.message : '请检查本地存储权限。'));
+      setMessage('操作未完成：' + (e instanceof Error ? e.message : '请检查本地存储权限。'));
     } finally {
       setBusy(false);
     }
   };
+
   if (demo)
     return (
-      <div className="race history space-y-3">
+      <div className="race history space-y-4">
         <div className="race-panel race-head">
-          <h3>只读示例 · 三场模拟训练</h3>
-          <p>按不同比例调整示例圈速，仅供体验，不计入个人记录。</p>
-          <button onClick={() => setDemo(undefined)}>退出示例</button>
-        </div>
-        <CourseView {...demo} act={act} />
-      </div>
-    );
-  return (
-    <div className="race history space-y-3">
-      <section className="race-panel space-y-2">
-        <div className="race-head">
           <div className="duel-row">
             <h3>
-              <Archive size={18} />
-              训练历史
+              <Sparkles size={16} />
+              三场模拟训练（只读预览）
             </h3>
-            <span className="text-slate-400">
-              {data.courses.length} 条赛道 · {rows.length} 场训练
-            </span>
+            <span className="text-xs text-slate-400">仅供体验趋势与对比，不写入个人记录</span>
           </div>
           <div className="duel-row">
-            {course && <button onClick={() => setDemo(preview())}>预览三场示例</button>}
-            <button disabled={!rows.length || busy} onClick={() => act(exportFile)}>
-              <Download size={14} />
-              导出备份
-            </button>
-            <button disabled={busy} onClick={() => picker.current?.click()}>
-              <Upload size={14} />
-              恢复备份
-            </button>
-            <input
-              ref={picker}
-              type="file"
-              hidden
-              accept=".json"
-              aria-label="选择历史备份"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (f)
-                  act(async () => {
-                    const n = await restore(await f.text());
-                    return '恢复完成，新增 ' + n + ' 场，已有记录保持不变。';
-                  });
-              }}
-            />
+            {onTrySample && (
+              <button className="race-primary" onClick={onTrySample}>
+                <Play size={14} />
+                打开示例工作台
+              </button>
+            )}
+            <button onClick={() => setDemo(undefined)}>退出预览</button>
           </div>
         </div>
-        {unavailable ? (
-          <div role="alert">{unavailable}</div>
-        ) : (
-          <p>
-            本浏览器自动保存有效日志和 GPS
-            轨迹，不保存视频。清除网站数据或换设备前请先备份。恢复时只增加新场次。
-          </p>
-        )}
-        {message && (
-          <div role="status" className="text-amber-300">
-            {message}
+        <CourseView {...demo} allRows={demo.rows} courses={[demo.course]} act={act} />
+      </div>
+    );
+
+  return (
+    <div className="race history space-y-4">
+      {/* Home Hub Header */}
+      <section className="home-banner">
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-amber-400">
+            <Archive size={14} />
+            <span>APEXKART 训练中心</span>
           </div>
-        )}
-      </section>
-      {!course ? (
-        <section className="race-panel history-start text-center space-y-3">
-          <Flag className="mx-auto text-amber-400" size={30} />
-          <h2 className="text-lg font-semibold">从第一场训练开始</h2>
-          <p>
-            点击顶部「导入日志」或拖入 VBO、CSV、GPX 文件。
-            <br />
-            出现有效完整圈后自动建档。再导入同一赛道的日志，就能比较圈速和每个弯的变化。
+          <h2 className="text-xl font-bold text-white sm:text-2xl">
+            {rows.length ? `${data.courses.length} 条赛道 · ${rows.length} 场训练记录` : '开始记录你的卡丁车提速之旅'}
+          </h2>
+          <p className="text-xs text-slate-400">
+            {unavailable
+              ? unavailable
+              : '一次上传 VBO / CSV / GPX 与车载录像，自动匹配赛道并归档到本地浏览器。'}
           </p>
-          <button className="race-primary" onClick={() => setDemo(preview())}>
-            预览三场示例
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {onUpload && (
+            <button className="race-primary" onClick={onUpload}>
+              <Plus size={15} />
+              上传新场次
+            </button>
+          )}
+          {onTrySample && (
+            <button onClick={onTrySample}>
+              <Play size={14} />
+              体验示例场次
+            </button>
+          )}
+          {course && <button onClick={() => setDemo(preview())}>三场趋势演示</button>}
+          <button disabled={!rows.length || busy} onClick={() => act(exportFile)} title="导出 JSON 备份">
+            <Download size={14} />
+            备份
           </button>
-          <p>示例和外部基准不会自动加入历史。</p>
+          <button disabled={busy} onClick={() => picker.current?.click()} title="从 JSON 备份恢复">
+            <Upload size={14} />
+            恢复
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            hidden
+            accept=".json"
+            aria-label="选择历史备份"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f)
+                act(async () => {
+                  const n = await restore(await f.text());
+                  return '恢复完成，新增 ' + n + ' 场记录。';
+                });
+            }}
+          />
+        </div>
+      </section>
+
+      {message && (
+        <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
+          {message}
+        </div>
+      )}
+
+      {!course ? (
+        <section className="race-panel history-start text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+            <Flag size={24} />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-bold text-white">还没有本地训练记录</h2>
+            <p className="mx-auto max-w-md text-xs text-slate-400">
+              上传 Dragy / RaceBox 日志（可同时附上车载视频），系统将自动计算物理模拟极限、重点提速弯与长期进步曲线。
+            </p>
+          </div>
+          <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+            {onUpload && (
+              <button className="race-primary" onClick={onUpload}>
+                <Plus size={15} />
+                上传第一场数据
+              </button>
+            )}
+            {onTrySample && (
+              <button onClick={onTrySample}>
+                <Play size={14} />
+                打开 10Hz 示例工作台
+              </button>
+            )}
+            <button onClick={() => setDemo(preview())}>预览三场示例</button>
+          </div>
         </section>
       ) : (
         <>
-          <div className="duel-row">
-            <select
-              aria-label="历史赛道"
-              value={course.id}
-              onChange={(e) => setCourse(e.target.value)}
-            >
-              {data.courses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.model.name} · {c.id.slice(-5)}
-                </option>
-              ))}
-            </select>
-            <span className="text-slate-400">
-              {course.model.centerline.at(-1)!.s.toFixed(1)} m · {course.model.turns.length} 弯 ·
-              固定计时线
-            </span>
+          <div className="duel-row justify-between">
+            <div className="duel-row">
+              <select
+                aria-label="历史赛道"
+                value={course.id}
+                onChange={(e) => setCourse(e.target.value)}
+              >
+                {data.courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.model.name} · {c.id.slice(-5)}
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-slate-400">
+                {course.model.centerline.at(-1)!.s.toFixed(1)} m · {course.model.turns.length} 弯
+              </span>
+            </div>
+            {data.courses.length > 1 && (
+              <div className="duel-row">
+                <button
+                  aria-pressed={!showAllCourses}
+                  onClick={() => setShowAllCourses(false)}
+                >
+                  当前赛道场次
+                </button>
+                <button
+                  aria-pressed={showAllCourses}
+                  onClick={() => setShowAllCourses(true)}
+                >
+                  全部赛道 ({rows.length})
+                </button>
+              </div>
+            )}
           </div>
           <fieldset disabled={busy} className="min-w-0">
             <CourseView
               key={course.id}
               course={course}
               rows={rows.filter((e) => e.trackId === course.id)}
+              allRows={showAllCourses ? rows : rows.filter((e) => e.trackId === course.id)}
+              courses={data.courses}
               initial={current?.id}
               act={act}
+              onSwitchCourse={setCourse}
               open={(b, a) =>
                 act(async () => {
                   load(await reopen(data, b, a));
@@ -171,63 +255,172 @@ export function History({ data, current, refresh, load, unavailable }: Props) {
 function CourseView({
   course,
   rows,
+  allRows,
+  courses,
   initial,
   act,
   open,
+  onSwitchCourse,
 }: {
   course: Course;
   rows: Entry[];
+  allRows: Entry[];
+  courses: Course[];
   initial?: string;
   act: Action;
   open?: (b: Entry, a?: Entry) => void;
+  onSwitchCourse?: (courseId: string) => void;
 }) {
-  const [bid, setB] = useState(initial),
-    [aid, setA] = useState<string>(),
-    [turn, setTurn] = useState('');
+  const [bid, setB] = useState(initial);
+  const [aid, setA] = useState<string>();
+  const [turn, setTurn] = useState('');
   const b = rows.find((e) => e.id === bid) ?? rows.at(-1)!;
   const rest = rows.filter((e) => e !== b);
   const a = rest.find((e) => e.id === aid) ?? rows[rows.indexOf(b) - 1] ?? rest[0];
+
   const select = (e: Entry) => {
+    if (e.trackId !== course.id) {
+      onSwitchCourse?.(e.trackId);
+      return;
+    }
     if (a === e) setA(b.id);
     setB(e.id);
   };
-  const laps = rank(rows),
-    winner = laps[0],
-    t = course.model.turns.find((t) => t.id === turn);
+
+  const laps = rank(rows);
+  const winner = laps[0];
+  const t = course.model.turns.find((x) => x.id === turn);
+  const courseName = (id: string) => courses.find((c) => c.id === id)?.model.name ?? '赛道';
+  const sortedList = allRows.slice().reverse();
+
   const opts = (list: Entry[]) =>
     list.map((e) => (
       <option key={e.id} value={e.id}>
         {label(e)}
       </option>
     ));
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
+      {/* Key Course Metrics */}
       <div className="race-metrics">
         <div>
           历史 PB · L{winner.n}
           <strong className="text-amber-300">{seconds(winner.time)}</strong>
-          {winner.entry.day}
+          <span>{winner.entry.day}</span>
         </div>
         <div>
-          {rows.length} 场 · 有效圈<strong className="text-slate-100">{laps.length}</strong>
-          {new Set(rows.map((e) => e.day)).size} 个训练日
+          累计有效圈
+          <strong className="text-white">{laps.length}</strong>
+          <span>
+            {rows.length} 场 · {new Set(rows.map((e) => e.day)).size} 天
+          </span>
         </div>
         <div>
-          B 最佳 · L{b.laps[0].n}
-          <strong className="text-slate-100">{seconds(b.pb)}</strong>距 PB{' '}
-          <Delta n={b.pb - winner.time} />
+          选中场次 PB · L{b.laps[0].n}
+          <strong className="text-white">{seconds(b.pb)}</strong>
+          <span>
+            距历史 PB <Delta n={b.pb - winner.time} />
+          </span>
         </div>
         <div>
-          B 圈速中位数<strong className="text-sky-300">{seconds(b.median)}</strong>四分位距{' '}
-          {b.spread === null ? '—' : seconds(b.spread)}
+          选中场次中位数
+          <strong className="text-sky-300">{seconds(b.median)}</strong>
+          <span>波动 {b.spread === null ? '—' : seconds(b.spread)}</span>
         </div>
       </div>
+
+      {/* Session List Table (Double-click to enter analysis) */}
+      <section className="race-panel space-y-3" aria-label="训练场次列表">
+        <div className="race-head">
+          <div className="duel-row">
+            <h3>
+              <Flag size={16} />
+              训练场次列表
+            </h3>
+            <span className="text-xs text-slate-400">
+              {open ? '双击任意行直接进入分析界面' : '只读示例场次'}
+            </span>
+          </div>
+          {open && (
+            <div className="duel-row">
+              <button className="race-primary" onClick={() => open(b)}>
+                进入分析 · {b.day}
+                <ArrowUpRight size={14} />
+              </button>
+              {a && <button onClick={() => open(b, a)}>叠加 A/B 最快圈</button>}
+            </div>
+          )}
+        </div>
+        <div className="history-scroll">
+          <table className="session-list-table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>场次名称</th>
+                <th>赛道</th>
+                <th>有效圈</th>
+                <th>本场 PB</th>
+                <th>中位数</th>
+                <th>备注</th>
+                {open && <th>操作</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {sortedList.map((e) => {
+                const isSelected = e.id === b.id;
+                const isRef = e.id === a?.id;
+                const isPb = e.id === winner.entry.id && e.pb === winner.time;
+                return (
+                  <tr
+                    key={e.id}
+                    className={
+                      'session-list-row' +
+                      (isSelected ? ' is-selected' : isRef ? ' is-ref' : '')
+                    }
+                    title={open ? '双击直接进入该场次分析' : undefined}
+                    onClick={() => select(e)}
+                    onDoubleClick={() => open?.(e)}
+                  >
+                    <td className="font-mono">{e.day}</td>
+                    <td className="max-w-[200px] truncate text-slate-100" title={e.fileName}>
+                      {e.fileName}
+                      {isPb && <span className="pb ml-2">PB</span>}
+                    </td>
+                    <td className="text-slate-400">{courseName(e.trackId)}</td>
+                    <td>{e.laps.length} 圈</td>
+                    <td className="font-semibold text-amber-300">{seconds(e.pb)}</td>
+                    <td className="text-sky-300">{seconds(e.median)}</td>
+                    <td className="max-w-[180px] truncate text-slate-400" title={e.note}>
+                      {e.note || '—'}
+                    </td>
+                    {open && (
+                      <td onClick={(ev) => ev.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="session-open-btn"
+                          onClick={() => open(e)}
+                        >
+                          分析
+                          <ArrowUpRight size={13} />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Track Sketch + Trend Chart */}
       <div className="race-grid">
-        <section className="race-panel">
+        <section className="race-panel space-y-2">
           <div className="race-head">
             <h3>
               <Flag size={16} />
-              赛道与弯道
+              赛道与单弯趋势
             </h3>
             <select aria-label="趋势区间" value={turn} onChange={(e) => setTurn(e.target.value)}>
               <option value="">全圈</option>
@@ -244,31 +437,23 @@ function CourseView({
             end={t?.exitS ?? Infinity}
             select={(i) => setTurn(course.model.turns[i].id)}
           />
-          <p>
-            {t
-              ? t.id + ' · ' + t.entryS + '–' + t.exitS + ' m'
-              : '点击赛道上的弯号查看该弯的长期变化。'}
-          </p>
         </section>
         <section className="race-panel">
           <Trend rows={rows} turn={turn} selected={b} select={select} />
         </section>
       </div>
+
+      {/* Cross-Session Comparison */}
       <section className="race-panel space-y-3">
         <div className="race-head">
           <h3>
             <Timer size={16} />
-            跨场对比
+            跨场对比 (B 相对 A)
           </h3>
-          {open && (
-            <div className="duel-row">
-              <button onClick={() => open(b)}>打开本场 B</button>
-              {a && (
-                <button className="race-primary" onClick={() => open(b, a)}>
-                  叠加两场最快圈
-                </button>
-              )}
-            </div>
+          {open && a && (
+            <button className="race-primary" onClick={() => open(b, a)}>
+              叠加两场最快圈
+            </button>
           )}
         </div>
         <div className="history-fields">
@@ -292,24 +477,18 @@ function CourseView({
           </label>
         </div>
         {a && (
-          <>
-            <div className="duel-row">
-              B − A · 最快圈 <Delta n={b.pb - a.pb} /> · 中位数 <Delta n={b.median - a.median} /> ·
-              四分位距{' '}
+          <div className="duel-row text-xs">
+            <span>
+              最快圈 <Delta n={b.pb - a.pb} />
+            </span>
+            <span>
+              · 中位数 <Delta n={b.median - a.median} />
+            </span>
+            <span>
+              · 波动{' '}
               {a.spread === null || b.spread === null ? '—' : <Delta n={b.spread - a.spread} />}
-            </div>
-            <p>
-              负值代表用时更短或波动更小。请先核对车辆、轮胎和天气。各弯最佳可能来自不同圈，不宜相加。
-            </p>
-            {a.note && <p>A 备注 · {a.note}</p>}
-          </>
-        )}
-        {[a, b].filter(Boolean).map((e) =>
-          e.warnings.length ? (
-            <p key={e.id}>
-              {e === b ? 'B' : 'A'} 数据提示 · {e.warnings.join('、')}
-            </p>
-          ) : null,
+            </span>
+          </div>
         )}
         {b.turns.length > 0 && (
           <div className="history-scroll">
@@ -370,6 +549,8 @@ function CourseView({
           </div>
         )}
       </section>
+
+      {/* Details & Top 10 */}
       <div className={open ? 'race-grid' : ''}>
         {open && <Details key={b.id} b={b} course={course} act={act} />}
         <section className="race-panel space-y-2">
@@ -379,7 +560,7 @@ function CourseView({
               <thead>
                 <tr>
                   <th>排名</th>
-                  <th>日期 · 选为 B</th>
+                  <th>日期</th>
                   <th>圈号</th>
                   <th>圈速</th>
                   <th>距 PB</th>
@@ -387,7 +568,12 @@ function CourseView({
               </thead>
               <tbody>
                 {laps.slice(0, 10).map(({ entry: e, n, time }, i) => (
-                  <tr key={e.id + n}>
+                  <tr
+                    key={e.id + n}
+                    className="cursor-pointer hover:bg-slate-800/40"
+                    onClick={() => select(e)}
+                    onDoubleClick={() => open?.(e)}
+                  >
                     <td>{i + 1}</td>
                     <td>
                       <button aria-pressed={e === b} title={e.fileName} onClick={() => select(e)}>
@@ -411,18 +597,16 @@ function CourseView({
 }
 
 function Details({ b, course, act }: { b: Entry; course: Course; act: Action }) {
-  const [day, setDay] = useState(b.day),
-    [note, setNote] = useState(b.note),
-    [name, setName] = useState(course.model.name);
+  const [day, setDay] = useState(b.day);
+  const [note, setNote] = useState(b.note);
+  const [name, setName] = useState(course.model.name);
   const [confirm, setConfirm] = useState(false);
+
   return (
     <section className="race-panel space-y-3">
-      <h3>场次资料 · B</h3>
-      <p>
-        {b.fileName} · {b.laps.length} 个有效圈
-      </p>
+      <h3>场次资料 · {b.day}</h3>
       <label>
-        赛道名称（该布局所有场次）
+        赛道名称
         <input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
       </label>
       <label>
@@ -434,7 +618,6 @@ function Details({ b, course, act }: { b: Entry; course: Course; act: Action }) 
           onChange={(e) => setDay(e.target.value)}
         />
       </label>
-      <p>日期按日志、文件名或修改时间推断，请核对后保存。</p>
       <label>
         训练备注
         <input
@@ -462,11 +645,11 @@ function Details({ b, course, act }: { b: Entry; course: Course; act: Action }) 
               onClick={() =>
                 act(async () => {
                   await remove(b.id);
-                  return '已删除本地记录及其原始日志';
+                  return '已删除该场记录';
                 })
               }
             >
-              确认删除本场
+              确认删除
             </button>
             <button onClick={() => setConfirm(false)}>取消</button>
           </>
@@ -477,7 +660,6 @@ function Details({ b, course, act }: { b: Entry; course: Course; act: Action }) 
           </button>
         )}
       </div>
-      {confirm && <p>删除后只能从备份或原文件恢复。该赛道的最后一场删除时也会移除历史模板。</p>}
     </section>
   );
 }

@@ -6,12 +6,12 @@ import { useMemo, useState, useRef } from 'react';
 import {
   Download,
   GitCompare,
-  Upload,
+  Home,
+  Plus,
   X,
-  History as HistoryIcon,
-  ArrowLeft,
   SlidersHorizontal,
 } from 'lucide-react';
+import { ImportModal, type UnifiedUploadPayload } from './components/ImportModal';
 import { Overview } from './components/Overview';
 import { TelemetryDesk } from './components/TelemetryDesk';
 import { SavedGates } from './components/TrackEditor';
@@ -85,18 +85,21 @@ export default function App() {
     }
     setActiveTab(video ? 'duel' : 'telemetry');
   };
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [region, setRegion] = useState<{ start: number; end: number; name: string }>();
   const [track, setTrack] = useState<TrackModel>();
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    window.location.hash === '#history'
-      ? 'history'
+    window.location.hash === '#telemetry'
+      ? 'telemetry'
       : window.location.hash === '#coach'
         ? 'coach'
         : window.location.hash === '#duel'
           ? 'duel'
           : window.location.hash === '#review'
             ? 'review'
-            : 'telemetry',
+            : window.location.hash === '#video'
+              ? 'video'
+              : 'history',
   );
   const [activeS, setActiveS] = useState<number | null>(null);
   const [focusedCornerId, setFocusedCornerId] = useState<string | null>(null);
@@ -158,11 +161,29 @@ export default function App() {
     setActiveTab(show ? 'history' : 'telemetry');
     if (window.scrollY) window.scrollTo(0, 0);
   };
-  const loadSession = (file: Loaded) => {
+  const loadSession = (
+    file: Loaded,
+    videos?: { ref?: File; target?: File },
+  ) => {
     request.current++;
     library.activate(file);
     resetPractice();
     files.clear();
+    if (videos?.ref) {
+      files.ref.set({
+        file: videos.ref,
+        url: URL.createObjectURL(videos.ref),
+        name: videos.ref.name,
+      });
+      if (videos.target) {
+        files.setSplit(true);
+        files.target.set({
+          file: videos.target,
+          url: URL.createObjectURL(videos.target),
+          name: videos.target.name,
+        });
+      }
+    }
     setRegion(undefined);
     setExternalRefFile(file.ref ?? null);
     toggleHistory(false);
@@ -177,12 +198,38 @@ export default function App() {
     setFocusedCornerId(null);
     setActiveS(null);
   };
-  const handleFileUpload = async (file: File) => {
+  const handleFileUpload = async (file: File, videos?: { ref?: File; target?: File }, note?: string) => {
     if (file.type?.startsWith('video/') || /\.(mov|m4v|mp4|webm|avi|mkv|json)$/i.test(file.name))
       return;
     const id = ++request.current;
     const loaded = await library.prepare(file, await file.text());
-    if (id === request.current) loadSession(loaded);
+    if (note) loaded.note = note;
+    if (id === request.current) loadSession(loaded, videos);
+  };
+  const handleUnifiedUpload = async ({
+    logFile,
+    videoFile,
+    secondVideoFile,
+    note,
+  }: UnifiedUploadPayload) => {
+    await handleFileUpload(
+      logFile,
+      videoFile ? { ref: videoFile, target: secondVideoFile } : undefined,
+      note,
+    );
+  };
+  const openSampleSession = () => {
+    setFileName('dragy-pro-4stroke-outdoor-10hz-sample.vbo');
+    setFileText(sampleVbo);
+    setExternalRefFile(null);
+    setTrack(undefined);
+    setCustomGatePoints(null);
+    setReferenceLapNumber(null);
+    setTargetLapNumber(null);
+    setFocusedCornerId(null);
+    setActiveS(null);
+    resetPractice();
+    toggleHistory(false);
   };
   const handleExternalRefUpload = async (file: File) => {
     const id = request.current;
@@ -214,20 +261,34 @@ export default function App() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        const f = e.dataTransfer.files?.[0];
-        if (f) handleFileUpload(f);
+        const dropped = Array.from(e.dataTransfer.files ?? []);
+        const log = dropped.find((f) => /\.(vbo|csv|gpx|txt)$/i.test(f.name));
+        const vids = dropped.filter(
+          (f) => f.type?.startsWith('video/') || /\.(mov|m4v|mp4|webm|avi|mkv)$/i.test(f.name),
+        );
+        if (log) {
+          void handleFileUpload(
+            log,
+            vids.length ? { ref: vids[0], target: vids[1] } : undefined,
+          );
+        }
       }}
       className="apex min-h-screen"
     >
       <header className="topline">
         <div className="mast">
-          <h1 className="wordmark" aria-label="ApexKart 遥测工作台">
+          <h1
+            className="wordmark"
+            aria-label="ApexKart 遥测工作台"
+            onClick={() => toggleHistory(true)}
+            title="返回训练中心首页"
+          >
             <svg width="23" height="18" viewBox="0 0 23 18" aria-hidden="true">
               <path d="M0 17 6 1h6L6 17zM10 17l6-16h6l-6 16z" fill="currentColor" />
             </svg>
             ApexKart
           </h1>
-          {analytics && (
+          {analytics && activeTab !== 'history' && (
             <nav className="top-tabs" aria-label="工作台">
               {tabs.map(({ id, label, short }) => (
                 <button
@@ -236,7 +297,6 @@ export default function App() {
                   aria-label={id === 'video' ? 'Osmo Nano 视频对齐与剪辑' : label}
                   aria-current={activeTab === id ? 'page' : undefined}
                   onClick={() => {
-                    if (activeTab === 'history') toggleHistory(false);
                     if (id === 'duel') setRegion(undefined);
                     setActiveTab(id);
                   }}
@@ -249,12 +309,12 @@ export default function App() {
           <div className="top-actions">
             <button
               className="top-action"
-              title={activeTab === 'history' ? '返回工作台' : '训练历史'}
-              aria-label={activeTab === 'history' ? '返回工作台' : '训练历史'}
+              title={activeTab === 'history' ? '进入当前分析' : '返回首页'}
+              aria-label={activeTab === 'history' ? '进入当前分析' : '返回首页'}
               onClick={() => toggleHistory(activeTab !== 'history')}
             >
-              {activeTab === 'history' ? <ArrowLeft size={17} /> : <HistoryIcon size={17} />}
-              <span>{activeTab === 'history' ? '返回工作台' : '训练历史'}</span>
+              <Home size={16} />
+              <span>{activeTab === 'history' ? '当前工作台' : '首页'}</span>
             </button>
             <button
               className="top-action"
@@ -337,23 +397,24 @@ export default function App() {
                 }}
               />
             )}
-            <label className="solid upload-action" title="导入 Dragy .vbo / CSV / GPX">
-              <Upload size={16} />
-              导入日志
-              <input
-                className="sr-only"
-                type="file"
-                accept=".vbo,.csv,.gpx,.txt"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleFileUpload(f);
-                  e.target.value = '';
-                }}
-              />
-            </label>
+            <button
+              type="button"
+              className="solid upload-action"
+              title="上传 VBO/CSV/GPX 日志与车载视频"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Plus size={16} />
+              上传新场次
+            </button>
           </div>
         </div>
       </header>
+      <ImportModal
+        open={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        onSubmit={handleUnifiedUpload}
+        onTrySample={openSampleSession}
+      />
       <main className="workspace">
         {activeTab !== 'history' && (
           <div className="session-row">
@@ -409,6 +470,8 @@ export default function App() {
             data={library.data}
             refresh={library.refresh}
             load={loadSession}
+            onUpload={() => setUploadOpen(true)}
+            onTrySample={openSampleSession}
           />
         ) : null}
         {activeTab !== 'history' && library.message && (
@@ -466,7 +529,17 @@ export default function App() {
         )}
         {activeTab !== 'history' && analytics && (
           <>
-            <Overview s={analytics} />
+            <Overview
+              s={analytics}
+              onFocusCorner={(id) => {
+                setFocusedCornerId(id);
+                setActiveTab('telemetry');
+              }}
+              onOpenCoach={(id) => {
+                if (id) setCoachTurn(id);
+                setActiveTab('coach');
+              }}
+            />
             {activeTab === 'coach' && (
               <PersonalCoach
                 past={library.past}

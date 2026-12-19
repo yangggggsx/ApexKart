@@ -20,6 +20,7 @@ export type Loaded = Source & {
   ref?: Source;
   id?: string;
   day?: string;
+  note?: string;
   existing?: boolean;
 };
 const unavailable = '本地历史不可用，请检查浏览器存储权限和剩余空间。仍可使用单场分析。';
@@ -45,6 +46,7 @@ export async function reopen(data: Catalog, b: Entry, a?: Entry): Promise<Loaded
 type Active = {
   id: string;
   day: string;
+  note: string;
   track?: TrackModel;
   options: ParseOptions;
   gate?: AnalysisConfig['customGatePoints'];
@@ -110,6 +112,7 @@ export function useArchive(
         ? {
             id: file.id,
             day: file.day,
+            note: file.note ?? '',
             track: file.track,
             options: file.parseOptions,
             gate: null,
@@ -137,7 +140,7 @@ export function useArchive(
           fileName: source.fileName,
           parseOptions: options,
           trackId: course.id,
-          note: '',
+          note: active.note,
           created: Date.now(),
         },
         fixed,

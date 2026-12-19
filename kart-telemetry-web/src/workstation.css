@@ -1533,3 +1533,93 @@ footer {
     font-size: 19px;
   }
 }
+
+/* Home Hub Banner, Session List & Unified Upload Modal */
+.home-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--edge);
+  background: linear-gradient(120deg, rgba(245, 158, 11, 0.1) 0%, rgba(19, 24, 34, 0.96) 55%);
+}
+.session-list-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.session-list-row {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.session-list-row:hover {
+  background: rgba(56, 189, 248, 0.08);
+}
+.session-list-row.is-selected {
+  background: rgba(245, 158, 11, 0.11);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.session-list-row.is-ref {
+  background: rgba(56, 189, 248, 0.07);
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+.session-open-btn {
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+}
+.upload-modal {
+  margin: auto;
+  width: min(560px, 94vw);
+  border: 1px solid var(--edge-bright);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 0;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+}
+.upload-modal::backdrop {
+  background: rgba(5, 8, 14, 0.78);
+  backdrop-filter: blur(6px);
+}
+.upload-modal-body {
+  padding: 22px 24px;
+  display: grid;
+  gap: 16px;
+}
+.upload-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 16px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--edge-bright);
+  background: rgba(11, 14, 20, 0.65);
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s;
+}
+.upload-dropzone.is-dragging {
+  border-color: var(--accent);
+  background: rgba(245, 158, 11, 0.08);
+}
+.upload-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.upload-slot:hover {
+  border-color: var(--accent);
+}
+.upload-slot.is-filled {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.07);
+}
