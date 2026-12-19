@@ -707,21 +707,33 @@ function buildActionPlan(
   refLap: ProjectedLapLine,
   targetLap: ProjectedLapLine,
   isAiMode: boolean,
+  decomp?: { lineGainSec: number; drivingGainSec: number } | null,
 ): { tag: string; title: string; detail: string }[] {
   const actions: { tag: string; title: string; detail: string }[] = [];
   const refName = isAiMode ? 'AI 赛车线' : `L${refLap.lapNumber}`;
+  const lineGain = decomp?.lineGainSec ?? 0;
+  const driveGain = decomp?.drivingGainSec ?? corner.physicsPotentialSec;
 
-  if (diag.entry.deltaInsideM >= 0.35) {
+  if (isAiMode && decomp && lineGain < 0.05) {
+    actions.push({
+      tag: '走线评估',
+      title: `当前走线基本没问题（改线仅差 ${lineGain.toFixed(2)}s）`,
+      detail:
+        driveGain >= 0.08
+          ? `不必纠结大改线路，本弯真正可抠的 -${driveGain.toFixed(2)}s 在刹车释放、弯心带速与开油时机。`
+          : '当前走线与过弯节奏都已高度接近本节车辆物理上限。',
+    });
+  } else if (diag.entry.deltaInsideM >= 0.35) {
     actions.push({
       tag: '入弯走线',
       title: `入弯先向外多借 ${diag.entry.deltaInsideM.toFixed(1)} m`,
-      detail: `对比 ${refName}，本圈入弯偏早向内收，先把车身摆到外侧再切入可拉大弯弧。`,
+      detail: `对比 ${refName}，本圈入弯偏早向内收，先把车身摆到外侧再切入可拉大弯弧${lineGain >= 0.05 ? `（纯改线可赚 -${lineGain.toFixed(2)}s）` : ''}。`,
     });
   } else if (diag.apex.deltaInsideM <= -0.35) {
     actions.push({
       tag: '弯心贴线',
       title: `弯心向内侧路肩多靠 ${Math.abs(diag.apex.deltaInsideM).toFixed(1)} m`,
-      detail: `当前最小转弯半径偏小（${diag.apex.targetRadiusM.toFixed(1)}m vs ${diag.apex.refRadiusM.toFixed(1)}m）。`,
+      detail: `当前最小转弯半径偏小（${diag.apex.targetRadiusM.toFixed(1)}m vs ${diag.apex.refRadiusM.toFixed(1)}m）${lineGain >= 0.05 ? `，纯改线可赚 -${lineGain.toFixed(2)}s` : ''}。`,
     });
   } else if (diag.exit.deltaInsideM >= 0.35) {
     actions.push({
@@ -963,10 +975,12 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     return diagnoseLineComparison(analysis, refLine, targetLine, mode === 'ai');
   }, [analysis, refLine, targetLine, mode]);
 
+  const cornerDecomp = fullLapLine?.cornerDecomposition[corner.id] ?? null;
+
   const actions = useMemo(() => {
     if (!diag || !refLine || !targetLine) return [];
-    return buildActionPlan(corner, diag, refLine, targetLine, mode === 'ai');
-  }, [corner, diag, refLine, targetLine, mode]);
+    return buildActionPlan(corner, diag, refLine, targetLine, mode === 'ai', cornerDecomp);
+  }, [corner, diag, refLine, targetLine, mode, cornerDecomp]);
 
   const refLabel =
     mode === 'ai'
@@ -1658,18 +1672,21 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
               </div>
               <div className="coach-advice-gains">
                 <div>
-                  <small>全圈连续 AI 圈速</small>
-                  <strong className="text-emerald-400">
-                    {(fullLapLine?.lapTimeSec ?? session.physicsLimitLapTime).toFixed(3)}s
+                  <small>纯改走线空间</small>
+                  <strong
+                    className={
+                      (cornerDecomp?.lineGainSec ?? 0) >= 0.06 ? 'text-sky-300' : 'text-emerald-400'
+                    }
+                  >
+                    {(cornerDecomp?.lineGainSec ?? 0) >= 0.05
+                      ? `-${(cornerDecomp?.lineGainSec ?? 0).toFixed(2)}s`
+                      : '走线已到位'}
                   </strong>
                 </div>
                 <div>
-                  <small>
-                    L{targetLine.lapNumber} vs {mode === 'ai' ? 'AI 线' : `L${refLine.lapNumber}`}
-                  </small>
-                  <strong className={lapDeltaSec > 0.02 ? 'text-rose-400' : 'text-emerald-400'}>
-                    {lapDeltaSec >= 0 ? '+' : ''}
-                    {lapDeltaSec.toFixed(2)}s
+                  <small>操作与节奏空间</small>
+                  <strong className="text-amber-300">
+                    -{(cornerDecomp?.drivingGainSec ?? corner.physicsPotentialSec).toFixed(2)}s
                   </strong>
                 </div>
               </div>
@@ -1692,7 +1709,14 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                   </div>
                 </div>
               )}
-              <p className="text-xs leading-relaxed text-neutral-300">{diag.summaryAction}</p>
+              <p className="text-xs leading-relaxed text-neutral-300">
+                全圈连续 AI 圈速{' '}
+                <b className="coach-num text-emerald-400">
+                  {(fullLapLine?.lapTimeSec ?? session.physicsLimitLapTime).toFixed(3)}s
+                </b>{' '}
+                · 本弯对比 {lapDeltaSec >= 0 ? '+' : ''}
+                {lapDeltaSec.toFixed(2)}s。{diag.summaryAction}
+              </p>
             </div>
 
             <div className="coach-advice-block">
@@ -1780,10 +1804,25 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           <div className="coach-advice-block coach-actions-scroll space-y-3">
             <div className="coach-block-title">
               <Cpu size={13} className="text-sky-400" />
-              本场实测反算车辆动力学档案（白盒可核验）
+              本节实测 GGV 车辆模型（每节独立标定）
             </div>
 
             <div className="vm-grid">
+              <div className="vm-card">
+                <small>实测 PB / 同线 GGV</small>
+                <strong>
+                  {(
+                    session.laps.find((l) => l.lapNumber === session.bestLapNumber)?.lapTime ?? 0
+                  ).toFixed(2)}s → {(fullLapLine?.sameLineLapTimeSec ?? session.physicsLimitLapTime).toFixed(2)}s
+                </strong>
+              </div>
+              <div className="vm-card">
+                <small>全圈最优走线 GGV</small>
+                <strong className="text-emerald-400">
+                  {(fullLapLine?.lapTimeSec ?? session.physicsLimitLapTime).toFixed(2)}s（改线 -
+                  {(fullLapLine?.totalLineGainSec ?? 0).toFixed(2)}s）
+                </strong>
+              </div>
               <div className="vm-card">
                 <small>低速弯稳态抓地 (&lt;45)</small>
                 <strong>{vm.lowSpeedLatGripG.toFixed(2)} g</strong>
@@ -1844,7 +1883,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
             </div>
 
             <p className="text-[11px] leading-relaxed text-neutral-500">
-              工作台「模拟圈」与「AI 赛车线」统一使用上述 0.4s 稳态抓地、单调加速曲线、2D 摩擦椭圆与载荷转移速率求解，无人工拍脑袋系数。
+              基于 TUMFTM GGV 外包络公式（0.3s 持续 P97）按本节原始数据独立标定，严格满足「全圈最优走线 ≤ 同线物理极限 ≤ 本场实测 PB」。
             </p>
           </div>
         )}

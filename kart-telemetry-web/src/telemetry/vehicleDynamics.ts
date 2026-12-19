@@ -166,7 +166,7 @@ export function availableBrakeG(
   absLatG: number,
 ): { brakeG: number; latUsageRatio: number } {
   const latMax = Math.max(0.45, lateralGripAtSpeed(model, speedKmh));
-  const uy = clamp(absLatG / latMax, 0, 0.995);
+  const uy = clamp(absLatG / latMax, 0, 1);
   const p = model.brakeEllipseExp;
   const rem = Math.pow(Math.max(0, 1 - Math.pow(uy, p)), 1 / p);
   return {
@@ -176,8 +176,10 @@ export function availableBrakeG(
 }
 
 /**
- * Available longitudinal acceleration G at a given speed & lateral acceleration:
- * intersection of the engine power-drag curve and the tire friction ellipse.
+ * Available longitudinal acceleration G at a given speed & lateral acceleration,
+ * following the TUMFTM calc_vel_profile GGV formulation:
+ *   ax_upper = min(ax_engine(v) - induced_cornering_drag(ay), ax_tire_friction_ellipse(v, ay))
+ * Power-limited 4-stroke karts remain near full engine thrust on exit until approaching tire grip saturation.
  */
 export function availableAccelG(
   model: VehicleDynamicsModel,
@@ -185,15 +187,16 @@ export function availableAccelG(
   absLatG: number,
 ): { accelG: number; latUsageRatio: number } {
   const latMax = Math.max(0.45, lateralGripAtSpeed(model, speedKmh));
-  const uy = clamp(absLatG / latMax, 0, 0.995);
+  const uy = clamp(absLatG / latMax, 0, 1);
   const p = model.tractionEllipseExp;
   const rem = Math.pow(Math.max(0, 1 - Math.pow(uy, p)), 1 / p);
-  const tireTractionG = Math.max(0.35, model.steadyLatGripG * 0.65) * rem;
+  const tireTractionG = Math.max(0.4, model.steadyLatGripG * 0.72) * rem;
   const engineG = engineAccelAtSpeedG(model, speedKmh);
-  // Under heavy cornering, chassis scrub + rear solid axle bind also reduce net drive force
-  const scrubFactor = Math.max(0.18, Math.pow(Math.max(0, 1 - Math.pow(uy, p)), 1 / p));
+  // Mild physical tire slip-angle induced drag (~0.025 * |ay|, ~0.025g at 1g cornering)
+  const inducedCornerDragG = 0.025 * Math.min(absLatG, latMax);
+  const netEngineG = Math.max(0, engineG - inducedCornerDragG);
   return {
-    accelG: Math.min(tireTractionG, engineG * scrubFactor),
+    accelG: Math.min(tireTractionG, netEngineG),
     latUsageRatio: uy,
   };
 }
@@ -233,14 +236,14 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     };
   }
 
-  // Sustained time-averaged channels (rejects 1-sample kerb bounce & GPS differentiation spikes)
-  const susLatG = rollingSustainedMean(samples, (s) => s.latG, 0.4);
-  const susLongG = rollingSustainedMean(samples, (s) => s.longG, 0.35);
+  // Sustained 0.3s time-averaged channels (rejects 1-sample GPS spikes without blunting real hairpin peaks)
+  const susLatG = rollingSustainedMean(samples, (s) => s.latG, 0.3);
+  const susLongG = rollingSustainedMean(samples, (s) => s.longG, 0.3);
 
   const speeds = samples.map((s) => s.speedKmh).sort((a, b) => a - b);
-  const topSpeedKmh = Math.max(45, percentile(speeds, 0.992));
+  const topSpeedKmh = Math.max(45, percentile(speeds, 0.995));
 
-  // 1. Sustained steady-state lateral grip (overall, low-speed, high-speed, left/right)
+  // 1. Sustained outer-hull lateral grip (overall, low-speed, high-speed, left/right)
   const allLat: number[] = [];
   const lowLat: number[] = [];
   const highLat: number[] = [];
@@ -264,25 +267,24 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   leftLat.sort((a, b) => a - b);
   rightLat.sort((a, b) => a - b);
 
-  // Use P93 of 0.4s sustained cornering (realistic repeatable tire ceiling, not 0.1s spike)
-  const rawSteadyLat = allLat.length >= 12 ? percentile(allLat, 0.93) : 1.0;
-  const steadyLatGripG = clamp(rawSteadyLat, 0.6, 1.65);
+  // Use P97 outer hull of 0.3s sustained cornering so slow/warm-up laps don't underestimate true kart capability
+  const rawSteadyLat = allLat.length >= 12 ? percentile(allLat, 0.97) : 1.05;
+  const steadyLatGripG = clamp(rawSteadyLat, 0.65, 1.75);
 
-  const rawLowLat = lowLat.length >= 10 ? percentile(lowLat, 0.93) : steadyLatGripG * 0.94;
-  const rawHighLat = highLat.length >= 10 ? percentile(highLat, 0.93) : steadyLatGripG;
-  const lowSpeedLatGripG = clamp(rawLowLat, 0.55, Math.min(1.65, rawHighLat * 1.05));
-  const highSpeedLatGripG = clamp(rawHighLat, 0.6, 1.65);
-  const leftLatGripG = leftLat.length >= 8 ? clamp(percentile(leftLat, 0.93), 0.55, 1.65) : steadyLatGripG;
-  const rightLatGripG = rightLat.length >= 8 ? clamp(percentile(rightLat, 0.93), 0.55, 1.65) : steadyLatGripG;
+  const rawLowLat = lowLat.length >= 10 ? percentile(lowLat, 0.97) : steadyLatGripG * 0.95;
+  const rawHighLat = highLat.length >= 10 ? percentile(highLat, 0.97) : steadyLatGripG;
+  const lowSpeedLatGripG = clamp(rawLowLat, 0.6, Math.min(1.75, rawHighLat * 1.05));
+  const highSpeedLatGripG = clamp(rawHighLat, 0.65, 1.75);
+  const leftLatGripG = leftLat.length >= 8 ? clamp(percentile(leftLat, 0.97), 0.6, 1.75) : steadyLatGripG;
+  const rightLatGripG = rightLat.length >= 8 ? clamp(percentile(rightLat, 0.97), 0.6, 1.75) : steadyLatGripG;
 
-  // 2. Sustained straight-line pure braking limit
+  // 2. Sustained straight-line pure braking outer hull
   const pureBrakes: number[] = [];
   for (let i = 0; i < samples.length; i++) {
     if (samples[i].speedKmh >= 24 && Math.abs(susLatG[i]) < 0.32 && susLongG[i] <= -0.18) {
       pureBrakes.push(-susLongG[i]);
     }
   }
-  // Fallback to all braking if driver always trail-brakes
   if (pureBrakes.length < 8) {
     for (let i = 0; i < samples.length; i++) {
       if (samples[i].speedKmh >= 24 && susLongG[i] <= -0.18) {
@@ -291,10 +293,10 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     }
   }
   pureBrakes.sort((a, b) => a - b);
-  const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.93) : 0.65;
-  const pureBrakeLimitG = clamp(rawBrake, 0.4, 1.35);
+  const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.97) : 0.7;
+  const pureBrakeLimitG = clamp(rawBrake, 0.45, 1.45);
 
-  // 3. Monotonic straight-line engine acceleration curve a_engine(v) (0.35s sustained, |latG| < 0.25)
+  // 3. Monotonic straight-line engine acceleration outer hull a_engine(v) (0.3s sustained, |latG| < 0.25)
   const bucketSize = 8;
   const minBin = 20;
   const maxBin = Math.max(44, Math.ceil(topSpeedKmh / bucketSize) * bucketSize);
@@ -312,12 +314,11 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     vals.sort((a, b) => a - b);
     steadyAccelSamples += vals.length;
     const midV = sMin + bucketSize * 0.5;
-    // Conservative physical fallback for 4-stroke kart if bin is sparse
     const fallback = Math.max(0.025, 0.28 * (1 - midV / (topSpeedKmh * 1.06)));
-    const obs = vals.length >= 5 ? percentile(vals, 0.88) : fallback;
+    const obs = vals.length >= 5 ? percentile(vals, 0.96) : fallback;
     rawCurve.push({
       speedKmh: midV,
-      maxLongG: clamp(obs, 0.02, 0.55),
+      maxLongG: clamp(obs, 0.02, 0.58),
       count: vals.length,
     });
   }
@@ -394,11 +395,11 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   accelJerks.sort((a, b) => a - b);
   latJerks.sort((a, b) => a - b);
   const brakeJerkLimitGps =
-    brakeJerks.length >= 10 ? clamp(percentile(brakeJerks, 0.92), 2.0, 6.5) : 3.8;
+    brakeJerks.length >= 10 ? clamp(percentile(brakeJerks, 0.96), 2.5, 8.0) : 4.5;
   const accelJerkLimitGps =
-    accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.92), 1.5, 5.0) : 2.8;
+    accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.96), 2.0, 6.5) : 3.5;
   const lateralJerkLimitGps =
-    latJerks.length >= 10 ? clamp(percentile(latJerks, 0.94), 3.2, 8.5) : 5.5;
+    latJerks.length >= 10 ? clamp(percentile(latJerks, 0.96), 4.0, 10.5) : 6.5;
 
   return {
     lowSpeedLatGripG,
@@ -422,7 +423,7 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
       steadyBrakeSamples: pureBrakes.length,
       steadyAccelSamples,
     },
-    gripSource: allLat.length < 12 ? '默认值' : '0.4s 稳态 P93',
-    brakeSource: pureBrakes.length < 6 ? '默认值' : '0.35s 稳态 P93',
+    gripSource: allLat.length < 12 ? '默认值' : '0.3s 外包络 P97',
+    brakeSource: pureBrakes.length < 6 ? '默认值' : '0.3s 外包络 P97',
   };
 }

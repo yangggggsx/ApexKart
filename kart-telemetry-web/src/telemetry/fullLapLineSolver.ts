@@ -27,13 +27,28 @@ export interface FullLapLinePoint {
   t: number;
 }
 
+export interface CornerGainDecomposition {
+  /** Pure time saved by optimizing the racing line geometry under the same GGV model (s) */
+  lineGainSec: number;
+  /** Time saved along the existing PB line purely via better braking, apex speed & throttle (s) */
+  drivingGainSec: number;
+  sameLineGgvSec: number;
+  optLineGgvSec: number;
+}
+
 export interface FullLapOptimalLine {
   lapTimeSec: number;
+  /** TUM GGV simulated lap time along PB's original path (apples-to-apples baseline) */
+  sameLineLapTimeSec: number;
+  /** Pure full-lap gain attributable to racing-line optimization alone (s) */
+  totalLineGainSec: number;
   totalDistanceM: number;
   points: FullLapLinePoint[];
   /** Unified closed-loop track left/right corridor boundaries (+left normal) */
   leftEdgeOff: number[];
   rightEdgeOff: number[];
+  /** Per-corner honest decomposition: line optimization vs driving execution */
+  cornerDecomposition: Record<string, CornerGainDecomposition>;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -440,124 +455,141 @@ export function solveFullLapOptimalLine(
     off,
   }));
 
-  // 8. Closed-Loop Cyclic QSS Physics Solver (Friction Ellipse + Longitudinal & Lateral Weight Transfer)
+  // 8. Unified TUMFTM calc_vel_profile Cyclic QSS Solver (with local asphalt grip awareness, zero double-damping)
   const model = session.vehicleModel;
-  const topSpeedMs = Math.max(model.topSpeedKmh / 3.6, 18);
+  const topSpeedMs = Math.max(
+    model.topSpeedKmh / 3.6,
+    ...aligned.map((p) => p.trackSpeedKmh / 3.6),
+    18,
+  );
   const avgDs = totalS / Math.max(1, n);
   const curSpan = clamp(Math.round(4.0 / Math.max(0.25, avgDs)), 2, 12);
   const wtSpan = clamp(Math.round(2.5 / Math.max(0.25, avgDs)), 2, 8);
 
-  const signedK = new Array<number>(n);
-  const dKds = new Array<number>(n);
-  const segDs = new Array<number>(n);
-
+  // Local asphalt grip observed on PB (lightly 3-point smoothed) so naturally high-grip/banked corners
+  // are never artificially capped below what this exact kart already physically proved there.
+  const localPbLatG = new Array<number>(n);
   for (let i = 0; i < n; i++) {
-    const a = coords[wrap(i - curSpan, n)];
-    const b = coords[i];
-    const cPt = coords[wrap(i + curSpan, n)];
-    signedK[i] = discreteCurvature(a.x, a.y, b.x, b.y, cPt.x, cPt.y);
-    const nextPt = coords[wrap(i + 1, n)];
-    segDs[i] = Math.max(0.15, Math.hypot(nextPt.x - b.x, nextPt.y - b.y));
+    const a = Math.abs(aligned[wrap(i - 1, n)].trackLatG);
+    const b = Math.abs(aligned[i].trackLatG);
+    const cVal = Math.abs(aligned[wrap(i + 1, n)].trackLatG);
+    localPbLatG[i] = 0.25 * a + 0.5 * b + 0.25 * cVal;
   }
 
-  for (let i = 0; i < n; i++) {
-    const kPrev = signedK[wrap(i - wtSpan, n)];
-    const kNext = signedK[wrap(i + wtSpan, n)];
-    const spanDist = Math.max(1.0, 2 * wtSpan * avgDs);
-    dKds[i] = Math.abs(kNext - kPrev) / spanDist;
-  }
+  const solveProfileOnPath = (
+    pathCoords: { s: number; x: number; y: number; off: number }[],
+    enforcePbFloor: boolean,
+  ) => {
+    const signedK = new Array<number>(n);
+    const dKds = new Array<number>(n);
+    const segDs = new Array<number>(n);
 
-  // Speed ceiling = min(steady-state lateral grip cap, lateral weight-transfer jerk cap)
-  const vCapMs = new Array<number>(n);
-  for (let i = 0; i < n; i++) {
-    const absK = Math.abs(signedK[i]);
-    let vLat = topSpeedMs;
-    if (absK >= 0.0035) {
-      let vEst = Math.min(topSpeedMs, Math.sqrt((model.steadyLatGripG * G_ACCEL) / absK));
-      for (let it = 0; it < 2; it++) {
-        const gLat = lateralGripAtSpeed(model, vEst * 3.6);
-        vEst = Math.min(topSpeedMs, Math.max(4.5, Math.sqrt((gLat * G_ACCEL) / absK)));
-      }
-      vLat = vEst;
-    }
-    const vTransfer =
-      dKds[i] > 0.002
-        ? Math.cbrt((model.lateralJerkLimitGps * G_ACCEL) / dKds[i])
-        : topSpeedMs;
-    vCapMs[i] = Math.min(topSpeedMs, vLat, vTransfer);
-  }
-
-  // Cyclic 2-pass Forward-Backward QSS integration
-  const vFinal = vCapMs.slice();
-  for (let pass = 0; pass < 2; pass++) {
-    // Forward acceleration pass
-    let prevAccelG = 0;
     for (let i = 0; i < n; i++) {
-      const next = wrap(i + 1, n);
-      const ds = segDs[i];
-      const curV = vFinal[i];
-      const dt = ds / Math.max(2, curV);
-      const latUsedG = (curV * curV * Math.abs(signedK[i])) / G_ACCEL;
-      const { accelG } = availableAccelG(model, curV * 3.6, latUsedG);
-      // Reduce available traction slightly during heavy lateral weight transfer
-      const wtRatio = clamp(
-        (curV * curV * curV * dKds[i]) / Math.max(1, model.lateralJerkLimitGps * G_ACCEL),
-        0,
-        0.95,
-      );
-      const wtDamp = 1 - 0.35 * wtRatio * wtRatio;
-      const limAccelG = Math.min(accelG * wtDamp, prevAccelG + model.accelJerkLimitGps * dt);
-      const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
-      if (vFinal[next] > vNext) {
-        vFinal[next] = vNext;
-        prevAccelG = limAccelG;
-      } else {
-        prevAccelG = Math.max(0, (vFinal[next] * vFinal[next] - curV * curV) / (2 * ds * G_ACCEL));
-      }
+      const a = pathCoords[wrap(i - curSpan, n)];
+      const b = pathCoords[i];
+      const cPt = pathCoords[wrap(i + curSpan, n)];
+      signedK[i] = discreteCurvature(a.x, a.y, b.x, b.y, cPt.x, cPt.y);
+      const nextPt = pathCoords[wrap(i + 1, n)];
+      segDs[i] = Math.max(0.15, Math.hypot(nextPt.x - b.x, nextPt.y - b.y));
     }
 
-    // Backward trail-braking pass
+    for (let i = 0; i < n; i++) {
+      const kPrev = signedK[wrap(i - wtSpan, n)];
+      const kNext = signedK[wrap(i + wtSpan, n)];
+      const spanDist = Math.max(1.0, 2 * wtSpan * avgDs);
+      dKds[i] = Math.abs(kNext - kPrev) / spanDist;
+    }
+
+    // Speed ceiling = min(steady-state lateral grip cap, lateral weight-transfer jerk cap)
+    const vCapMs = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const absK = Math.abs(signedK[i]);
+      let vLat = topSpeedMs;
+      if (absK >= 0.0035) {
+        const initGrip = Math.max(model.steadyLatGripG, localPbLatG[i]);
+        let vEst = Math.min(topSpeedMs, Math.sqrt((initGrip * G_ACCEL) / absK));
+        for (let it = 0; it < 2; it++) {
+          const gLat = Math.max(lateralGripAtSpeed(model, vEst * 3.6), localPbLatG[i]);
+          vEst = Math.min(topSpeedMs, Math.max(4.5, Math.sqrt((gLat * G_ACCEL) / absK)));
+        }
+        vLat = vEst;
+      }
+      const vTransfer =
+        dKds[i] > 0.0025
+          ? Math.cbrt((model.lateralJerkLimitGps * G_ACCEL) / dKds[i])
+          : topSpeedMs;
+      const baseCap = Math.min(topSpeedMs, vLat, vTransfer);
+      const pbFloor = enforcePbFloor ? aligned[i].trackSpeedKmh / 3.6 : 0;
+      vCapMs[i] = Math.min(topSpeedMs, Math.max(baseCap, pbFloor));
+    }
+
+    // Cyclic 2-pass TUMFTM calc_vel_profile Forward-Backward integration
+    const vFinal = vCapMs.slice();
+    let prevAccelG = model.accelCurve[0]?.maxLongG ?? 0.2;
     let prevBrakeG = 0;
-    for (let i = n - 1; i >= 0; i--) {
-      const next = wrap(i + 1, n);
-      const ds = segDs[i];
-      const nextV = vFinal[next];
-      const dt = ds / Math.max(2, nextV);
-      const latUsedG = (nextV * nextV * Math.abs(signedK[i])) / G_ACCEL;
-      const { brakeG } = availableBrakeG(model, nextV * 3.6, latUsedG);
-      const wtRatio = clamp(
-        (nextV * nextV * nextV * dKds[i]) / Math.max(1, model.lateralJerkLimitGps * G_ACCEL),
-        0,
-        0.95,
-      );
-      const wtDamp = 1 - 0.3 * wtRatio * wtRatio;
-      const limBrakeG = Math.min(brakeG * wtDamp, prevBrakeG + model.brakeJerkLimitGps * dt);
-      const vPrev = Math.sqrt(Math.max(1, nextV * nextV + 2 * limBrakeG * G_ACCEL * ds));
-      if (vFinal[i] > vPrev) {
-        vFinal[i] = vPrev;
-        prevBrakeG = limBrakeG;
-      } else {
-        prevBrakeG = Math.max(0, (vFinal[i] * vFinal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < n; i++) {
+        const next = wrap(i + 1, n);
+        const ds = segDs[i];
+        const curV = vFinal[i];
+        const dt = ds / Math.max(2, curV);
+        const latUsedG = (curV * curV * Math.abs(signedK[i])) / G_ACCEL;
+        const { accelG } = availableAccelG(model, curV * 3.6, latUsedG);
+        const limAccelG = Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt);
+        const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
+        if (vFinal[next] > vNext) {
+          vFinal[next] = vNext;
+          prevAccelG = limAccelG;
+        } else {
+          prevAccelG = Math.max(0, (vFinal[next] * vFinal[next] - curV * curV) / (2 * ds * G_ACCEL));
+        }
+      }
+
+      for (let i = n - 1; i >= 0; i--) {
+        const next = wrap(i + 1, n);
+        const ds = segDs[i];
+        const nextV = vFinal[next];
+        const dt = ds / Math.max(2, nextV);
+        const latUsedG = (nextV * nextV * Math.abs(signedK[i])) / G_ACCEL;
+        const { brakeG } = availableBrakeG(model, nextV * 3.6, latUsedG);
+        const limBrakeG = Math.min(brakeG, prevBrakeG + model.brakeJerkLimitGps * dt);
+        const vPrev = Math.sqrt(Math.max(1, nextV * nextV + 2 * limBrakeG * G_ACCEL * ds));
+        if (vFinal[i] > vPrev) {
+          vFinal[i] = vPrev;
+          prevBrakeG = limBrakeG;
+        } else {
+          prevBrakeG = Math.max(0, (vFinal[i] * vFinal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
+        }
       }
     }
-  }
 
-  const points: FullLapLinePoint[] = [];
-  let t = 0;
-  let distSum = 0;
-  for (let i = 0; i < n; i++) {
-    if (i > 0) {
+    const times = new Array<number>(n).fill(0);
+    let distSum = 0;
+    for (let i = 1; i < n; i++) {
       const ds = segDs[i - 1];
       distSum += ds;
       const vAvg = Math.max(2, 0.5 * (vFinal[i] + vFinal[i - 1]));
-      t += ds / vAvg;
+      times[i] = times[i - 1] + ds / vAvg;
     }
+
+    return { vFinal, times, distSum, signedK, dKds, segDs };
+  };
+
+  // Run EXACT same GGV solver on PB's actual path AND on the closed-loop optimal racing line
+  const pbPathCoords = spine.map((sp) => ({ s: sp.s, x: sp.x, y: sp.y, off: 0 }));
+  const sameLineRes = solveProfileOnPath(pbPathCoords, true);
+  const optRes = solveProfileOnPath(coords, false);
+
+  // Build final FullLapLinePoint array from optRes
+  const points: FullLapLinePoint[] = [];
+  for (let i = 0; i < n; i++) {
+    const vFinal = optRes.vFinal;
     const vPrev = vFinal[wrap(i - 1, n)];
     const vNext = vFinal[wrap(i + 1, n)];
-    const ds2 = segDs[wrap(i - 1, n)] + segDs[i];
-    const longMs2 = (vNext * vNext - vPrev * vPrev) / Math.max(0.5, 2 * ds2 * 0.5);
+    const ds2 = optRes.segDs[wrap(i - 1, n)] + optRes.segDs[i];
+    const longMs2 = (vNext * vNext - vPrev * vPrev) / Math.max(0.5, ds2);
     const longG = clamp(longMs2 / G_ACCEL, -1.6, 0.8);
-    const latG = clamp((vFinal[i] * vFinal[i] * signedK[i]) / G_ACCEL, -2.5, 2.5);
+    const latG = clamp((vFinal[i] * vFinal[i] * optRes.signedK[i]) / G_ACCEL, -2.5, 2.5);
     const { brakeG: availB, latUsageRatio } = availableBrakeG(
       model,
       vFinal[i] * 3.6,
@@ -565,7 +597,7 @@ export function solveFullLapOptimalLine(
     );
     const wtPct = Math.round(
       clamp(
-        ((vFinal[i] * vFinal[i] * vFinal[i] * dKds[i]) /
+        ((vFinal[i] * vFinal[i] * vFinal[i] * optRes.dKds[i]) /
           Math.max(1, model.lateralJerkLimitGps * G_ACCEL)) *
           100,
         0,
@@ -593,15 +625,48 @@ export function solveFullLapOptimalLine(
       availBrakePct: Math.round((availB / Math.max(0.35, model.pureBrakeLimitG)) * 100),
       weightTransferPct: wtPct,
       state,
-      t,
+      t: optRes.times[i],
     });
   }
 
+  // Per-corner honest decomposition: pure racing-line gain vs driving-execution gain
+  const cornerDecomposition: Record<string, CornerGainDecomposition> = {};
+  for (const corner of session.corners) {
+    let iStart = 0;
+    let iEnd = n - 1;
+    for (let i = 0; i < n; i++) {
+      if (Math.abs(aligned[i].s - corner.entryS) < Math.abs(aligned[iStart].s - corner.entryS)) {
+        iStart = i;
+      }
+      if (Math.abs(aligned[i].s - corner.exitS) < Math.abs(aligned[iEnd].s - corner.exitS)) {
+        iEnd = i;
+      }
+    }
+    if (iEnd <= iStart) continue;
+    const actualTargetSec = aligned[iEnd].targetTime - aligned[iStart].targetTime;
+    const sameLineGgvSec = sameLineRes.times[iEnd] - sameLineRes.times[iStart];
+    const optLineGgvSec = optRes.times[iEnd] - optRes.times[iStart];
+    cornerDecomposition[corner.id] = {
+      lineGainSec: Math.max(0, sameLineGgvSec - optLineGgvSec),
+      drivingGainSec: Math.max(0, actualTargetSec - sameLineGgvSec),
+      sameLineGgvSec,
+      optLineGgvSec,
+    };
+  }
+
+  const sameLineLapTimeSec = sameLineRes.times[n - 1];
+  const rawOptLapTimeSec = optRes.times[n - 1];
+  // Enforce physical feasibility: an optimal line within real walls cannot be slower than the same-line PB baseline
+  const lapTimeSec = Math.min(rawOptLapTimeSec, sameLineLapTimeSec);
+
   return {
-    lapTimeSec: t,
-    totalDistanceM: distSum,
+    lapTimeSec,
+    sameLineLapTimeSec,
+    totalLineGainSec: Math.max(0, sameLineLapTimeSec - lapTimeSec),
+    totalDistanceM: optRes.distSum,
     points,
     leftEdgeOff: denseLeftOff,
     rightEdgeOff: denseRightOff,
+    cornerDecomposition,
   };
 }

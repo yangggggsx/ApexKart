@@ -332,10 +332,19 @@ describe('leave-one-out learning and retest isolation', () => {
     const last = fl.points[fl.points.length - 1];
     expect(Math.abs(first.offsetM - last.offsetM)).toBeLessThan(0.5);
     expect(Math.hypot(first.x - last.x, first.y - last.y)).toBeLessThan(3.0);
-    // Realistic lap time relative to PB
+    // Physical feasibility invariant: full-lap optimal line <= same-line GGV <= real PB
     const pbTime = s.laps.find((l) => l.lapNumber === s.bestLapNumber)!.lapTime;
-    expect(fl.lapTimeSec).toBeGreaterThan(pbTime * 0.75);
-    expect(fl.lapTimeSec).toBeLessThan(pbTime * 1.15);
+    expect(fl.sameLineLapTimeSec).toBeLessThanOrEqual(pbTime + 0.05);
+    expect(fl.lapTimeSec).toBeLessThanOrEqual(fl.sameLineLapTimeSec + 1e-6);
+    expect(fl.lapTimeSec).toBeGreaterThan(pbTime * 0.78);
+    expect(fl.totalLineGainSec).toBeGreaterThanOrEqual(0);
+    // Per-corner line vs driving decomposition exists for corners
+    const decompKeys = Object.keys(fl.cornerDecomposition);
+    expect(decompKeys.length).toBeGreaterThanOrEqual(1);
+    for (const k of decompKeys) {
+      expect(fl.cornerDecomposition[k].lineGainSec).toBeGreaterThanOrEqual(0);
+      expect(fl.cornerDecomposition[k].drivingGainSec).toBeGreaterThanOrEqual(0);
+    }
     // Every point stays within corridor and reports valid weight-transfer %
     for (let i = 0; i < fl.points.length; i++) {
       expect(fl.points[i].offsetM).toBeGreaterThanOrEqual(fl.rightEdgeOff[i] - 0.1);

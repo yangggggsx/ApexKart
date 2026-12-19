@@ -197,11 +197,15 @@ it('identifies a physically monotonic vehicle dynamics model with strict frictio
   for (let i = 1; i < vm.accelCurve.length; i++) {
     expect(vm.accelCurve[i].maxLongG).toBeLessThanOrEqual(vm.accelCurve[i - 1].maxLongG + 1e-6);
   }
-  // Friction ellipse: as lateral load rises from 0% to 98%, available braking & traction must drop sharply
+  // Friction ellipse (TUM GGV): braking drops sharply at 95% lateral load;
+  // power-limited kart exit accel decreases from induced cornering drag at 95% and saturates to 0 at 100% lateral grip
+  const lat55 = Math.max(vm.lowSpeedLatGripG, vm.highSpeedLatGripG);
   const pureBrake = availableBrakeG(vm, 55, 0).brakeG;
-  const trailBrake = availableBrakeG(vm, 55, vm.highSpeedLatGripG * 0.95).brakeG;
+  const trailBrake = availableBrakeG(vm, 55, lat55 * 0.95).brakeG;
   expect(trailBrake).toBeLessThan(pureBrake * 0.5);
   const pureAccel = availableAccelG(vm, 55, 0).accelG;
-  const cornerAccel = availableAccelG(vm, 55, vm.highSpeedLatGripG * 0.95).accelG;
-  expect(cornerAccel).toBeLessThan(pureAccel * 0.5);
+  const cornerAccel95 = availableAccelG(vm, 55, lat55 * 0.95).accelG;
+  const cornerAccelSat = availableAccelG(vm, 55, lat55).accelG;
+  expect(cornerAccel95).toBeLessThan(pureAccel);
+  expect(cornerAccelSat).toBeLessThan(pureAccel * 0.5);
 });
