@@ -6,6 +6,7 @@ import { currentLapAt, videoLaps } from '../src/telemetry/videoTimeline';
 import { parseVbo } from '../src/telemetry/vboParser';
 import { processSessionPhysics } from '../src/telemetry/physics';
 import { splitLaps } from '../src/telemetry/lapEngine';
+import { SIM_LAP_NUMBER } from '../src/telemetry/types';
 import { run, sample, csv, circle, scale } from './helpers';
 
 const base = run();
@@ -161,4 +162,24 @@ it('keeps substantially faster same-track data out of the local model and sector
   expect(a.physicsLimitLapTime).toBe(base.physicsLimitLapTime);
   expect(a.theoreticalBestLapTime).toBe(base.theoreticalBestLapTime);
   expect(a.corners.every((c) => c.bestSegmentLapNumber !== 0)).toBe(true);
+});
+
+it('supports selecting the simulated physics-limit lap as benchmark or target', () => {
+  const asRef = run({ referenceLapNumber: SIM_LAP_NUMBER, targetLapNumber: 2 });
+  expect(asRef.referenceLapNumber).toBe(SIM_LAP_NUMBER);
+  expect(asRef.targetLapNumber).toBe(2);
+  expect(asRef.simulatedLap.lapTime).toBeCloseTo(asRef.physicsLimitLapTime, 6);
+  expect(asRef.alignedPoints.at(-1)?.deltaT).toBeCloseTo(
+    asRef.laps[1].lapTime - asRef.physicsLimitLapTime,
+    5,
+  );
+  expect(asRef.alignedPoints.some((p) => p.refBrake > 0)).toBe(true);
+  expect(asRef.alignedPoints.some((p) => p.refThrottle > 50)).toBe(true);
+
+  const asTarget = run({ referenceLapNumber: 3, targetLapNumber: SIM_LAP_NUMBER });
+  expect(asTarget.targetLapNumber).toBe(SIM_LAP_NUMBER);
+  expect(asTarget.alignedPoints.at(-1)?.deltaT).toBeCloseTo(
+    asTarget.physicsLimitLapTime - asTarget.laps[2].lapTime,
+    5,
+  );
 });

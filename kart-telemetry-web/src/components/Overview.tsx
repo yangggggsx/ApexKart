@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { Flame, ArrowRight, Sparkles } from 'lucide-react';
 import { comparisonGaps } from '../telemetry/coachEngine';
-import type { SessionAnalytics } from '../telemetry/types';
+import { SIM_LAP_NUMBER, type SessionAnalytics } from '../telemetry/types';
 
 type Props = {
   s: SessionAnalytics;
@@ -9,9 +9,12 @@ type Props = {
   onOpenCoach?: (cornerId?: string) => void;
 };
 
+const lapLabel = (n: number) => (n === SIM_LAP_NUMBER ? '模拟圈' : n ? 'L' + n : '外部PB');
+
 export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }: Props) {
-  const ref = s.laps.find((l) => l.lapNumber === s.referenceLapNumber)!;
-  const target = s.laps.find((l) => l.lapNumber === s.targetLapNumber)!;
+  const pool = [...s.laps, s.simulatedLap];
+  const ref = pool.find((l) => l.lapNumber === s.referenceLapNumber) ?? s.laps[0];
+  const target = pool.find((l) => l.lapNumber === s.targetLapNumber) ?? s.laps[0];
   const pb = s.laps.find((l) => l.lapNumber === s.bestLapNumber) ?? ref;
   const gap = +(target.lapTime - ref.lapTime).toFixed(3);
   const gaps = comparisonGaps(s);
@@ -84,7 +87,7 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
       <div className="overview-side">
         <div className="overview-laps">
           <div className="lap-pill sky">
-            <h2>基准圈 ({ref.lapNumber ? 'L' + ref.lapNumber : '外部PB'})</h2>
+            <h2>基准圈 ({lapLabel(ref.lapNumber)})</h2>
             <strong>
               {ref.lapTime.toFixed(3)}
               <small> s</small>
@@ -92,7 +95,7 @@ export const Overview = memo(function Overview({ s, onFocusCorner, onOpenCoach }
             <span>极速 {ref.maxSpeedKmh.toFixed(1)} km/h</span>
           </div>
           <div className="lap-pill amber">
-            <h2>分析圈 (L{target.lapNumber})</h2>
+            <h2>分析圈 ({lapLabel(target.lapNumber)})</h2>
             <strong>
               {target.lapTime.toFixed(3)}
               <small> s</small>

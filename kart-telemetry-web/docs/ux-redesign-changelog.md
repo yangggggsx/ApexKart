@@ -28,7 +28,8 @@
 | `v15-sf-bold-numbers` | `4210347` | **第七轮统一数字字重与字体**：小号数字彻底去掉偏硬的等宽 `SF Mono / Menlo`，全面统一为 **加粗苹果原生 `SF Pro`（`weight: 600` + `tabular-nums` 等宽对齐）** |
 | `v16-telemetry-channel-picker` | `681f6dd` | **第八轮遥测曲线自由勾选**：支持在遥测曲线栏自由勾选要显示的图表（速度 / 时间差 / 踏板 / 加速度），自动按选中图表数量动态拉伸铺满高度并记住用户选择 |
 | `v17-fix-chart-hover-shift` | `9a99d65` | **第九轮修复鼠标悬停抖动**：遥测曲线底部常驻固定高度 `38px` 读数槽位（空态留白无杂字），鼠标移入/移出波形时图表保持纹丝不动 |
-| `v18-scope-toolbar-order` | *(最新)* | **第十轮遥测工具栏层级调整**：图表勾选框（速度/时间差/踏板/加速度）上移至卡片顶栏；基准线/分析线/模拟速度图例下移贴近波形顶部，信息层级更直观 |
+| `v18-scope-toolbar-order` | `8c9dcc2` | **第十轮遥测工具栏层级调整**：图表勾选框（速度/时间差/踏板/加速度）上移至卡片顶栏；基准线/分析线/模拟速度图例下移贴近波形顶部，信息层级更直观 |
+| `v19-simulated-lap-comparison` | *(最新)* | **第十一轮「模拟圈」加入单圈列表全维对比**：将物理模拟极限圈作为独立条目加入单圈列表（支持设为「基准」或「对比」），完整输出时间差 Δt、速度差、踏板、G-G 图与逐弯对比数据 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 
@@ -204,6 +205,12 @@ git reset --hard v3-video-studio-calibration
 ### 11. 第十轮遥测曲线工具栏层级优化（`v18`）
 - **修改文件**：`src/components/TelemetryDesk.tsx`、`src/workstation.css`
 - 将图表多选框（`速度 / 时间差 / 踏板 / 加速度`）移到「遥测曲线」顶部标题栏；将 `基准 / 分析 / 模拟速度` 曲线图例下移至紧贴图表上方的次级栏（与 `全圈 T1..Tn` 同行），对照曲线更顺眼合理。
+
+### 12. 第十一轮「模拟圈」全维单圈对比（`v19`）
+- **修改文件**：`src/telemetry/types.ts`、`src/telemetry/analyzeSession.ts`、`src/telemetry/coachEngine.ts`、`src/components/TelemetryDesk.tsx`、`src/components/Overview.tsx`、`src/components/RaceReview.tsx`、`src/components/DistanceComparison.tsx`、`src/components/TelemetryCharts.tsx`、`src/workstation.css`、`tests/analysis.test.ts`
+- 在 `SessionAnalytics` 中构建完整的虚拟 `simulatedLap`（`SIM_LAP_NUMBER = -1`，包含基于模拟速度曲线反推的逐点时间、纵/横向 G、推算油门/制动与驾驶状态），不影响原有真实有效圈统计、历史归档和视频校准。
+- **单圈列表 & 弯道分析支持直接选中「模拟圈」设为基准或对比**：
+  - 将「模拟圈」设为基准后，整个工作台的 **速度曲线、累计时间差 Δt、推算踏板、加速度、G-G 图、弯道时间差柱状图与顶部圈速概览** 均实时切换为「实际圈 vs 物理模拟极限圈」的全维对比，一眼定位真实驾驶与模拟极限在每个弯的逐点差距。
 
 ---
 

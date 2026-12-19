@@ -370,7 +370,7 @@ function makePair(g: SessionAnalytics, ref: LapData, target: LapData, a?: Clock,
 export function DistanceComparison({ session: g, files, region, onRef, onTarget }: Props) {
   const laps = videoLaps(g.laps);
   const ref = laps.find((l) => l.lapNumber === g.referenceLapNumber);
-  const target = laps.find((l) => l.lapNumber === g.targetLapNumber)!;
+  const target = laps.find((l) => l.lapNumber === g.targetLapNumber) ?? laps[0];
   const [editing, edit] = useState<Side>();
   const [range, choose] = useState<Region | undefined>(region);
   const a = files.ref.clip,

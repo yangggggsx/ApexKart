@@ -11,7 +11,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { combination, type RaceReview as Results } from '../telemetry/raceReview';
-import type { SessionAnalytics } from '../telemetry/types';
+import { SIM_LAP_NUMBER, type SessionAnalytics } from '../telemetry/types';
 import type { TrackModel } from '../telemetry/trackModel';
 import { TrackEditor, TrackSketch } from './TrackEditor';
 
@@ -320,6 +320,9 @@ export function RaceReview({
             value={s.referenceLapNumber}
             onChange={(e) => onRef(+e.target.value)}
           >
+            <option value={SIM_LAP_NUMBER}>
+              基准 模拟圈 · {s.simulatedLap.lapTime.toFixed(3)}s
+            </option>
             {valid.map((l) => (
               <option value={l.lapNumber} key={l.lapNumber}>
                 基准 {l.lapNumber ? 'L' + l.lapNumber : '外部'} · {l.lapTime.toFixed(3)}s
@@ -331,6 +334,9 @@ export function RaceReview({
             value={s.targetLapNumber}
             onChange={(e) => onTarget(+e.target.value)}
           >
+            <option value={SIM_LAP_NUMBER}>
+              目标 模拟圈 · {s.simulatedLap.lapTime.toFixed(3)}s
+            </option>
             {local.map((l) => (
               <option value={l.lapNumber} key={l.lapNumber}>
                 目标 L{l.lapNumber} · {l.lapTime.toFixed(3)}s

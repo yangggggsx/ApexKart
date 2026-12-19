@@ -9,7 +9,17 @@ import {
 } from './lapEngine';
 import { buildAccelEnvelope, processSessionPhysics } from './physics';
 import { estimateSessionLimits, solvePhysicsLimitLap } from './physicsLimitSolver';
-import { LapData, ParseOptions, ProcessedSample, SessionAnalytics, StartFinishLine } from './types';
+import {
+  AlignedPoint,
+  CornerSegment,
+  DriverState,
+  LapData,
+  ParseOptions,
+  ProcessedSample,
+  SessionAnalytics,
+  SIM_LAP_NUMBER,
+  StartFinishLine,
+} from './types';
 import { parseTelemetryFile } from './vboParser';
 
 export interface AnalysisConfig {
@@ -56,6 +66,149 @@ function trackResidual(a: LapData, b: LapData): number {
   return points(a)
     .map((p, i) => Math.hypot(p.x - other[i].x, p.y - other[i].y))
     .sort((x, y) => x - y)[95];
+}
+
+const G_ACCEL = 9.80665;
+
+function buildSimulatedLapAndGrid(
+  aligned: AlignedPoint[],
+  pbGrid: { x: number; y: number }[],
+  lapTime: number,
+  brakeLimitG: number,
+  accelEnvelope: { speedKmh: number; maxLongG: number }[],
+) {
+  const n = aligned.length;
+  const maxSpd = Math.max(40, ...aligned.map((p) => p.idealSpeedKmh));
+  const lookupAccel = (spd: number) => {
+    if (!accelEnvelope.length) return 0.25;
+    if (spd <= accelEnvelope[0].speedKmh) return accelEnvelope[0].maxLongG;
+    const last = accelEnvelope[accelEnvelope.length - 1];
+    if (spd >= last.speedKmh) return last.maxLongG;
+    for (let i = 0; i < accelEnvelope.length - 1; i++) {
+      const a = accelEnvelope[i],
+        b = accelEnvelope[i + 1];
+      if (spd >= a.speedKmh && spd <= b.speedKmh) {
+        return a.maxLongG + ((spd - a.speedKmh) / (b.speedKmh - a.speedKmh)) * (b.maxLongG - a.maxLongG);
+      }
+    }
+    return 0.2;
+  };
+
+  let minSpeed = Infinity;
+  let maxSpeed = 0;
+  let maxLatG = 0;
+  let maxBrakeG = 0;
+  let maxAccelG = 0;
+
+  const grid = aligned.map((p, i) => {
+    const v = p.idealSpeedKmh / 3.6;
+    const prev = aligned[Math.max(0, i - 1)];
+    const next = aligned[Math.min(n - 1, i + 1)];
+    const ds = Math.max(0.25, next.pbDistance - prev.pbDistance);
+    const vPrev = prev.idealSpeedKmh / 3.6;
+    const vNext = next.idealSpeedKmh / 3.6;
+    const longG = Math.max(-2.0, Math.min(1.5, (vNext * vNext - vPrev * vPrev) / (2 * ds * G_ACCEL)));
+    const latG = Math.max(-2.5, Math.min(2.5, (v * v * p.trackCurvature) / G_ACCEL));
+
+    let throttle = 0;
+    let brake = 0;
+    let state: DriverState = 'cruise';
+    if (longG < -0.14) {
+      brake = Math.min(100, Math.round((Math.abs(longG) / Math.max(0.45, brakeLimitG)) * 100));
+      state = 'braking';
+    } else if (longG > 0.03 || p.idealSpeedKmh >= maxSpd * 0.93) {
+      const env = Math.max(0.05, lookupAccel(p.idealSpeedKmh));
+      throttle =
+        p.idealSpeedKmh >= maxSpd * 0.93
+          ? 100
+          : Math.min(100, Math.max(25, Math.round((longG / env) * 100)));
+      state = 'throttle';
+    } else {
+      throttle = 50;
+      state = 'cruise';
+    }
+
+    if (p.idealSpeedKmh < minSpeed) minSpeed = p.idealSpeedKmh;
+    if (p.idealSpeedKmh > maxSpeed) maxSpeed = p.idealSpeedKmh;
+    if (Math.abs(latG) > maxLatG) maxLatG = Math.abs(latG);
+    if (longG < -maxBrakeG) maxBrakeG = -longG;
+    if (longG > maxAccelG) maxAccelG = longG;
+
+    return {
+      time: p.idealTime,
+      x: pbGrid[i]?.x ?? p.refX,
+      y: pbGrid[i]?.y ?? p.refY,
+      speedKmh: p.idealSpeedKmh,
+      longG,
+      latG,
+      throttle,
+      brake,
+      state,
+    };
+  });
+
+  const distanceM = aligned.at(-1)?.s ?? 0;
+  const simulatedLap: LapData = {
+    lapNumber: SIM_LAP_NUMBER,
+    sessionTag: 'simulated',
+    startTime: 0,
+    endTime: lapTime,
+    lapTime,
+    distanceM,
+    maxSpeedKmh: maxSpeed,
+    minSpeedKmh: Number.isFinite(minSpeed) ? minSpeed : 0,
+    avgSpeedKmh: distanceM > 0 && lapTime > 0 ? (distanceM / lapTime) * 3.6 : 0,
+    maxLatG,
+    maxBrakeG,
+    maxAccelG,
+    coastingSeconds: 0,
+    coastingRatio: 0,
+    isValidFlyingLap: false,
+    samples: [],
+  };
+
+  return { simulatedLap, simGrid: grid };
+}
+
+function recomputeCornersForAligned(corners: CornerSegment[], points: AlignedPoint[]): CornerSegment[] {
+  return corners.map((c) => {
+    const slice = points.filter((p) => p.s >= c.entryS && p.s <= c.exitS);
+    if (slice.length < 2) return c;
+    const first = slice[0];
+    const last = slice[slice.length - 1];
+    let refMin = Infinity;
+    let targetMin = Infinity;
+    let refMaxLat = 0;
+    let targetMaxLat = 0;
+    let refCoast = 0;
+    let targetCoast = 0;
+    for (let i = 0; i < slice.length; i++) {
+      const p = slice[i];
+      if (p.refSpeedKmh < refMin) refMin = p.refSpeedKmh;
+      if (p.targetSpeedKmh < targetMin) targetMin = p.targetSpeedKmh;
+      if (Math.abs(p.refLatG) > refMaxLat) refMaxLat = Math.abs(p.refLatG);
+      if (Math.abs(p.targetLatG) > targetMaxLat) targetMaxLat = Math.abs(p.targetLatG);
+      if (i > 0) {
+        if (p.refState === 'coasting') refCoast += Math.max(0, p.refTime - slice[i - 1].refTime);
+        if (p.targetState === 'coasting')
+          targetCoast += Math.max(0, p.targetTime - slice[i - 1].targetTime);
+      }
+    }
+    return {
+      ...c,
+      deltaSeconds: last.deltaT - first.deltaT,
+      refMinSpeedKmh: refMin,
+      targetMinSpeedKmh: targetMin,
+      refEntrySpeedKmh: first.refSpeedKmh,
+      targetEntrySpeedKmh: first.targetSpeedKmh,
+      refExitSpeedKmh: last.refSpeedKmh,
+      targetExitSpeedKmh: last.targetSpeedKmh,
+      refMaxLatG: refMaxLat,
+      targetMaxLatG: targetMaxLat,
+      refCoastingSeconds: refCoast,
+      targetCoastingSeconds: targetCoast,
+    };
+  });
 }
 
 export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
@@ -121,8 +274,12 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
   }
   const allLaps = externalBestLap ? [externalBestLap, ...currentLaps] : currentLaps;
 
+  const refIsSim = config.referenceLapNumber === SIM_LAP_NUMBER;
+  const targetIsSim = config.targetLapNumber === SIM_LAP_NUMBER;
+
   // Default reference: external session best if loaded, else fastest lap in current session
-  const refLapNum =
+  const realRefLapNum =
+    !refIsSim &&
     config.referenceLapNumber !== null &&
     config.referenceLapNumber !== undefined &&
     allLaps.some((l) => l.isValidFlyingLap && l.lapNumber === config.referenceLapNumber)
@@ -133,22 +290,28 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
 
   const defaultTarget = externalBestLap
     ? fastestCurrent.lapNumber
-    : (currentPool.filter((l) => l.lapNumber !== refLapNum).sort((a, b) => a.lapTime - b.lapTime)[0]
+    : (currentPool.filter((l) => l.lapNumber !== realRefLapNum).sort((a, b) => a.lapTime - b.lapTime)[0]
         ?.lapNumber ?? fastestCurrent.lapNumber);
 
-  const targetLapNum =
+  const realTargetLapNum =
+    !targetIsSim &&
     config.targetLapNumber !== null &&
     config.targetLapNumber !== undefined &&
     currentPool.some((l) => l.lapNumber === config.targetLapNumber)
       ? config.targetLapNumber
-      : defaultTarget;
+      : refIsSim
+        ? fastestCurrent.lapNumber
+        : defaultTarget;
+
+  const refLapNum = refIsSim ? SIM_LAP_NUMBER : realRefLapNum;
+  const targetLapNum = targetIsSim ? SIM_LAP_NUMBER : realTargetLapNum;
 
   const {
     alignedPoints: rawAligned,
     corners: rawCorners,
     projectedPool,
     theoreticalBestLapTime,
-  } = alignAndSegmentLaps(allLaps, refLapNum, targetLapNum, config.track);
+  } = alignAndSegmentLaps(allLaps, realRefLapNum, realTargetLapNum, config.track);
 
   // Physics-limit solver using straight-line power + braking + GPS curvature + session grip limit
   const validSamples = currentPool.flatMap((l) => l.samples);
@@ -166,8 +329,55 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
     ...limits,
   });
 
+  const pbProj =
+    projectedPool.find((p) => p.lapNumber === fastestCurrent.lapNumber)?.grid ??
+    projectedPool[0].grid;
+  const { simulatedLap, simGrid } = buildSimulatedLapAndGrid(
+    solved.alignedPoints,
+    pbProj,
+    solved.physicsLimitLapTime,
+    limits.sessionBrakeLimitG,
+    accelEnvelope,
+  );
+
+  let finalAligned = solved.alignedPoints;
+  let finalCorners = solved.corners;
+  if (refIsSim || targetIsSim) {
+    finalAligned = solved.alignedPoints.map((p, i) => {
+      const sim = simGrid[i];
+      const next: AlignedPoint = { ...p };
+      if (refIsSim) {
+        next.refTime = sim.time;
+        next.refX = sim.x;
+        next.refY = sim.y;
+        next.refSpeedKmh = sim.speedKmh;
+        next.refLongG = sim.longG;
+        next.refLatG = sim.latG;
+        next.refThrottle = sim.throttle;
+        next.refBrake = sim.brake;
+        next.refState = sim.state;
+      }
+      if (targetIsSim) {
+        next.targetTime = sim.time;
+        next.targetX = sim.x;
+        next.targetY = sim.y;
+        next.targetSpeedKmh = sim.speedKmh;
+        next.targetLongG = sim.longG;
+        next.targetLatG = sim.latG;
+        next.targetThrottle = sim.throttle;
+        next.targetBrake = sim.brake;
+        next.targetState = sim.state;
+      }
+      next.deltaT = next.targetTime - next.refTime;
+      next.speedDiffKmh = next.targetSpeedKmh - next.refSpeedKmh;
+      if (refIsSim && targetIsSim) next.lateralOffsetM = 0;
+      return next;
+    });
+    finalCorners = recomputeCornersForAligned(solved.corners, finalAligned);
+  }
+
   const track = config.track ?? makeTrack(physics, gate, projectedPool, rawCorners);
-  const review = reviewSession(rawAligned, rawCorners, projectedPool, track.splits);
+  const review = reviewSession(finalAligned, finalCorners, projectedPool, track.splits);
   const evidence = modelEvidence(
     quality,
     parsed.sampleRateHz,
@@ -183,7 +393,7 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
     targetLapNumber: targetLapNum,
     theoreticalBestLapTime,
     physicsLimitLapTime: solved.physicsLimitLapTime,
-    corners: solved.corners,
+    corners: finalCorners,
   });
 
   return {
@@ -205,14 +415,15 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
     allSamples: physics.samples,
     startFinishLine: gate,
     laps: allLaps,
+    simulatedLap,
     referenceLapNumber: refLapNum,
     targetLapNumber: targetLapNum,
     theoreticalBestLapTime,
     physicsLimitLapTime: solved.physicsLimitLapTime,
     sessionGripLimitG: limits.sessionGripLimitG,
     sessionBrakeLimitG: limits.sessionBrakeLimitG,
-    alignedPoints: solved.alignedPoints,
-    corners: solved.corners,
+    alignedPoints: finalAligned,
+    corners: finalCorners,
     insights,
     maxObservedAccelEnvelope: accelEnvelope,
   };

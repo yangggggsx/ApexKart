@@ -2,6 +2,8 @@ import type { TrackModel } from './trackModel';
 import type { RaceReview, ModelEvidence } from './raceReview';
 export type VboCoordFormat = 'auto' | 'racelogic_minutes' | 'ddmm' | 'decimal_deg';
 
+export const SIM_LAP_NUMBER = -1;
+
 export type DriverState = 'throttle' | 'braking' | 'coasting' | 'scrub' | 'cruise';
 
 export interface ParseOptions {
@@ -85,8 +87,8 @@ export interface StartFinishLine {
 
 export interface LapData {
   lapNumber: number;
-  /** Optional source tag when comparing cross-session external VBO */
-  sessionTag?: 'current' | 'external_ref';
+  /** Optional source tag when comparing cross-session external VBO or simulated limit lap */
+  sessionTag?: 'current' | 'external_ref' | 'simulated';
   startTime: number;
   endTime: number;
   lapTime: number;
@@ -225,6 +227,7 @@ export interface SessionAnalytics {
   allSamples: ProcessedSample[];
   startFinishLine: StartFinishLine;
   laps: LapData[];
+  simulatedLap: LapData;
   referenceLapNumber: number;
   targetLapNumber: number;
   theoreticalBestLapTime: number;

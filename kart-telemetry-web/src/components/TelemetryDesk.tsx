@@ -3,7 +3,7 @@ import { Flag, Crosshair, Maximize2, Minimize2 } from 'lucide-react';
 import { GGDiagram } from './GGDiagram';
 import { TelemetryCharts, type TelemetryChannel } from './TelemetryCharts';
 import { TrackMapCanvas } from './TrackMapCanvas';
-import type { SessionAnalytics } from '../telemetry/types';
+import { SIM_LAP_NUMBER, type SessionAnalytics } from '../telemetry/types';
 import type { AnalysisConfig } from '../telemetry/analyzeSession';
 
 type Props = {
@@ -26,7 +26,7 @@ const channelOptions: { id: TelemetryChannel; label: string }[] = [
 ];
 const defaultChannels: TelemetryChannel[] = ['speed', 'delta', 'pedal', 'forces'];
 const signed = (n: number, precision = 3) => (n > 0 ? '+' : '') + n.toFixed(precision);
-const label = (n: number) => (n ? 'L' + n : '外部PB');
+const label = (n: number) => (n === SIM_LAP_NUMBER ? '模拟圈' : n ? 'L' + n : '外部PB');
 const colors = {
   throttle: '#59bd96',
   braking: '#e56864',
@@ -95,7 +95,8 @@ export function TelemetryDesk({
     });
   };
   const maxDelta = Math.max(0.01, ...s.corners.map((c) => Math.abs(c.deltaSeconds)));
-  const target = s.laps.find((l) => l.lapNumber === s.targetLapNumber)!;
+  const allTableLaps = [...s.laps, s.simulatedLap];
+  const target = allTableLaps.find((l) => l.lapNumber === s.targetLapNumber) ?? s.laps[0];
   const local = s.laps.filter((l) => l.sessionTag === 'current');
   const turn = s.corners.find((c) => c.id === focus);
   const point =
@@ -159,22 +160,29 @@ export function TelemetryDesk({
               </tr>
             </thead>
             <tbody>
-              {s.laps.map((l) => {
+              {allTableLaps.map((l) => {
+                const isSim = l.sessionTag === 'simulated';
                 const ref = l.lapNumber === s.referenceLapNumber,
                   selected = l.lapNumber === s.targetLapNumber;
                 const external = l.sessionTag === 'external_ref',
                   pb = l.lapNumber === s.bestLapNumber;
+                const canRef = l.isValidFlyingLap || isSim;
+                const canTarget = (!external && l.isValidFlyingLap) || isSim;
                 return (
                   <tr
                     key={l.lapNumber}
-                    className={selected ? 'selected-row' : ref ? 'reference-row' : ''}
+                    className={
+                      (selected ? 'selected-row' : ref ? 'reference-row' : '') +
+                      (isSim ? ' sim-lap-row' : '')
+                    }
                     onClick={() => {
-                      if (!external && l.isValidFlyingLap) onTarget(l.lapNumber);
+                      if (canTarget) onTarget(l.lapNumber);
                     }}
                   >
                     <td>
                       {label(l.lapNumber)} {pb && <span className="pb">PB</span>}
-                      {!l.isValidFlyingLap && <small>异常</small>}
+                      {isSim && <span className="sim-badge">极限</span>}
+                      {!l.isValidFlyingLap && !isSim && <small>异常</small>}
                     </td>
                     <td>{l.lapTime.toFixed(3)}</td>
                     <td>{l.maxSpeedKmh.toFixed(1)}</td>
@@ -183,7 +191,7 @@ export function TelemetryDesk({
                       <button
                         className="sky"
                         aria-label={label(l.lapNumber) + ' 设为基准'}
-                        disabled={!l.isValidFlyingLap}
+                        disabled={!canRef}
                         aria-pressed={ref}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -192,7 +200,7 @@ export function TelemetryDesk({
                       >
                         基准
                       </button>
-                      {!external && l.isValidFlyingLap && (
+                      {canTarget && (
                         <button
                           className="amber"
                           aria-label={label(l.lapNumber) + ' 设为对比'}

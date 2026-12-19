@@ -1,4 +1,4 @@
-import { CoachingInsight, CornerSegment, LapData } from './types';
+import { CoachingInsight, CornerSegment, LapData, SIM_LAP_NUMBER } from './types';
 
 type Comparison = {
   laps: LapData[];
@@ -9,8 +9,14 @@ type Comparison = {
 };
 
 export function comparisonGaps(session: Comparison) {
-  const locals = session.laps.filter((l) => l.sessionTag !== 'external_ref' && l.isValidFlyingLap);
+  const locals = session.laps.filter((l) => l.sessionTag === 'current' && l.isValidFlyingLap);
   const pb = Math.min(...locals.map((l) => l.lapTime));
+  if (session.targetLapNumber === SIM_LAP_NUMBER) {
+    return {
+      pbGap: Math.max(0, pb - session.theoreticalBestLapTime),
+      modelGap: 0,
+    };
+  }
   const target = locals.find((l) => l.lapNumber === session.targetLapNumber);
   if (!target) throw new Error('缺少有效的本场目标圈。');
   return {

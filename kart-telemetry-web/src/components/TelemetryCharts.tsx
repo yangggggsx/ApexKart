@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type PointerEvent } from 'react';
-import type { AlignedPoint, CornerSegment } from '../telemetry/types';
+import { SIM_LAP_NUMBER, type AlignedPoint, type CornerSegment } from '../telemetry/types';
 import { usePlotSize } from './usePlotSize';
 export type TelemetryChannel = 'speed' | 'delta' | 'pedal' | 'forces';
 const defaultChannels: TelemetryChannel[] = ['speed', 'delta', 'pedal', 'forces'];
@@ -349,10 +349,13 @@ export function TelemetryCharts({
         ref={canvas}
         role="img"
         aria-label={
-          'L' +
-          targetLapNumber +
+          (targetLapNumber === SIM_LAP_NUMBER ? '模拟圈' : 'L' + targetLapNumber) +
           ' 与 ' +
-          (referenceLapNumber ? 'L' + referenceLapNumber : '外部基准') +
+          (referenceLapNumber === SIM_LAP_NUMBER
+            ? '模拟圈'
+            : referenceLapNumber
+              ? 'L' + referenceLapNumber
+              : '外部基准') +
           ' 的速度、时间差、推算踏板和加速度'
         }
         className="w-full h-full cursor-crosshair"
