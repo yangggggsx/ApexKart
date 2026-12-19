@@ -1,4 +1,4 @@
-import { PersonalCoach } from './components/PersonalCoach';
+import { PersonalCoach, type CoachSubView } from './components/PersonalCoach';
 import { initialOptions, type Focus } from './telemetry/personalCoach';
 import { History } from './history/History';
 import { reopen, useArchive, type Loaded } from './history/useArchive';
@@ -15,7 +15,6 @@ import { ImportModal, type UnifiedUploadPayload } from './components/ImportModal
 import { Overview } from './components/Overview';
 import { TelemetryDesk } from './components/TelemetryDesk';
 import { SavedGates } from './components/TrackEditor';
-import { RaceReview } from './components/RaceReview';
 import type { TrackModel } from './telemetry/trackModel';
 import { VideoStudio } from './components/VideoStudio';
 import { useRecordings } from './components/VideoCalibration';
@@ -25,11 +24,10 @@ import { NoValidLapError, runFullAnalysis } from './telemetry/analyzeSession';
 import { generateSampleDragyVbo } from './telemetry/sampleSession';
 import { ParseOptions } from './telemetry/types';
 
-type ActiveTab = 'history' | 'telemetry' | 'review' | 'coach' | 'video';
+type ActiveTab = 'history' | 'telemetry' | 'coach' | 'video';
 
 const tabs = [
   { id: 'telemetry', short: '遥测', label: '遥测工作台' },
-  { id: 'review', short: '分析', label: '弯道分析' },
   { id: 'coach', short: '教练', label: 'AI 赛车教练' },
   { id: 'video', short: '视频', label: '视频复盘' },
 ] as const;
@@ -81,16 +79,17 @@ export default function App() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [region, setRegion] = useState<{ start: number; end: number; name: string }>();
   const [track, setTrack] = useState<TrackModel>();
+  const [coachSubView, setCoachSubView] = useState<CoachSubView>(() =>
+    window.location.hash === '#review' ? 'matrix' : 'line',
+  );
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     window.location.hash === '#history' || window.location.hash === '#profile'
       ? 'history'
-      : window.location.hash === '#coach'
+      : window.location.hash === '#coach' || window.location.hash === '#review'
         ? 'coach'
         : window.location.hash === '#duel' || window.location.hash === '#video'
           ? 'video'
-          : window.location.hash === '#review'
-            ? 'review'
-            : 'telemetry',
+          : 'telemetry',
   );
   const [activeS, setActiveS] = useState<number | null>(null);
   const [focusedCornerId, setFocusedCornerId] = useState<string | null>(null);
@@ -251,13 +250,6 @@ export default function App() {
     a.download = 'sample-dragy-pro-10hz-karting.vbo';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-  };
-
-  const handleSelectCornerFromCoaching = (cornerId: string | null) => {
-    setFocusedCornerId(cornerId);
-    if (cornerId && activeTab !== 'telemetry') {
-      setActiveTab('telemetry');
-    }
   };
 
   const inlineDeskSession = activeTab === 'telemetry' && !!analytics && !parseError;
@@ -460,7 +452,8 @@ export default function App() {
             <SavedGates
               apply={(t) => {
                 applyTrack(t);
-                setActiveTab('review');
+                setCoachSubView('track');
+                setActiveTab('coach');
               }}
             />
             <GateRecovery
@@ -493,6 +486,7 @@ export default function App() {
             )}
             {activeTab === 'coach' && (
               <PersonalCoach
+                key={coachSubView}
                 past={library.past}
                 session={analytics}
                 options={practice}
@@ -500,6 +494,21 @@ export default function App() {
                 selected={coachTurn}
                 choose={setCoachTurn}
                 inspect={inspectPractice}
+                initialSubView={coachSubView}
+                onCompareInDesk={(refLap, targetLap, cornerId) => {
+                  setReferenceLapNumber(refLap);
+                  setTargetLapNumber(targetLap);
+                  setActiveS(null);
+                  setFocusedCornerId(cornerId);
+                  setActiveTab('telemetry');
+                }}
+                onCompareInVideo={(refLap, targetLap, startS, endS, name) => {
+                  setReferenceLapNumber(refLap);
+                  setTargetLapNumber(targetLap);
+                  setRegion({ start: startS, end: endS, name });
+                  setActiveTab('video');
+                }}
+                applyTrack={applyTrack}
               />
             )}
             {activeTab === 'video' && (
@@ -510,24 +519,6 @@ export default function App() {
                 onRef={setReferenceLapNumber}
                 onTarget={setTargetLapNumber}
                 onSyncS={setActiveS}
-              />
-            )}
-            {activeTab === 'review' && (
-              <RaceReview
-                key={analytics.corners.length}
-                session={analytics}
-                onRef={setReferenceLapNumber}
-                onTarget={setTargetLapNumber}
-                onCompare={(range) => {
-                  setRegion(range);
-                  setActiveTab('video');
-                }}
-                onCoach={(cornerId) => {
-                  setCoachTurn(cornerId);
-                  setActiveTab('coach');
-                }}
-                apply={applyTrack}
-                onFocus={handleSelectCornerFromCoaching}
               />
             )}
             {activeTab === 'telemetry' && (

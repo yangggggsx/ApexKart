@@ -16,6 +16,7 @@ import {
 import { lonLatToTile, tileToLonLat, wgs84ToGcj02 } from '../src/telemetry/satelliteTiles';
 import { detectWallsFromImageBuffer } from '../src/telemetry/satelliteWallDetector';
 import { solveFullLapOptimalLine } from '../src/telemetry/fullLapLineSolver';
+import { buildSessionStabilityReport } from '../src/telemetry/stabilityDiagnostics';
 import { run, sample } from './helpers';
 
 const s = run(),
@@ -366,6 +367,27 @@ describe('leave-one-out learning and retest isolation', () => {
       const linked = buildCornerLineAnalysis(s, s.corners[0], 7, null, fl, s.corners[1])!;
       expect(linked.aiLine.points.length).toBeGreaterThan(10);
       expect(linked.aiLine.durationSec).toBeGreaterThan(1);
+    }
+  });
+  it('diagnoses multi-lap corner stability, ranks volatility, and builds cross-lap speed overlays', () => {
+    const report = buildSessionStabilityReport(s);
+    expect(report.validLapNumbers.length).toBeGreaterThanOrEqual(3);
+    expect(report.corners.length).toBe(s.corners.length);
+    expect(report.rankedByVolatility.length).toBe(report.corners.length);
+    expect(report.overallStabilityScore).toBeGreaterThanOrEqual(20);
+    expect(report.overallStabilityScore).toBeLessThanOrEqual(100);
+    expect(report.headline.length).toBeGreaterThan(10);
+    for (const c of report.corners) {
+      expect(c.laps.length).toBeGreaterThanOrEqual(3);
+      expect(c.aiSpeedCurve.length).toBe(c.gridS.length);
+      expect(c.bestDurationSec).toBeLessThanOrEqual(c.worstDurationSec);
+      expect(c.sigmaSec).toBeGreaterThanOrEqual(0);
+      expect(c.causes.length).toBeGreaterThanOrEqual(1);
+      expect(c.primaryCause.title.length).toBeGreaterThan(4);
+      for (const l of c.laps) {
+        expect(l.speedCurve.length).toBe(c.gridS.length);
+        expect(l.lossToBestSec).toBeGreaterThanOrEqual(0);
+      }
     }
   });
 });

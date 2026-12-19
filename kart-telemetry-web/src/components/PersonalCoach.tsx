@@ -1,9 +1,14 @@
 import type { Entry } from '../history/model';
-import { useMemo } from 'react';
-import { Activity, Flame, Play } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Activity, Compass, Flame, Grid3X3, MapPinned, Play } from 'lucide-react';
 import { note, planSession, type Options, type Focus } from '../telemetry/personalCoach';
+import type { TrackModel } from '../telemetry/trackModel';
 import type { CornerSegment, SessionAnalytics } from '../telemetry/types';
 import { CoachLineSimulator } from './CoachLineSimulator';
+import { StabilityMatrixCoach } from './StabilityMatrixCoach';
+import { TrackEditor } from './TrackEditor';
+
+export type CoachSubView = 'line' | 'matrix' | 'track';
 
 type Props = {
   past?: Entry[];
@@ -13,6 +18,16 @@ type Props = {
   selected: string;
   choose: (id: string) => void;
   inspect: (card: Focus, video: boolean) => void;
+  initialSubView?: CoachSubView;
+  onCompareInDesk?: (refLap: number, targetLap: number, cornerId: string) => void;
+  onCompareInVideo?: (
+    refLap: number,
+    targetLap: number,
+    startS: number,
+    endS: number,
+    name: string,
+  ) => void;
+  applyTrack?: (t?: TrackModel) => void;
 };
 
 function save(text: string, name: string) {
@@ -135,7 +150,18 @@ function TrackContextMiniMap({
   );
 }
 
-export function PersonalCoach({ session, options: o, selected, choose, inspect }: Props) {
+export function PersonalCoach({
+  session,
+  options: o,
+  selected,
+  choose,
+  inspect,
+  initialSubView = 'line',
+  onCompareInDesk,
+  onCompareInVideo,
+  applyTrack,
+}: Props) {
+  const [subView, setSubView] = useState<CoachSubView>(initialSubView);
   const plan = useMemo(() => planSession(session, o), [session, o]);
   const { cards, focus } = plan;
 
@@ -153,84 +179,151 @@ export function PersonalCoach({ session, options: o, selected, choose, inspect }
   const activeCorner =
     session.corners.find((x) => x.id === (selected || c?.turn.id)) ?? sortedByPotential[0];
 
-  if (!activeCorner) {
-    return (
-      <div className="race coach">
-        <section className="race-panel text-center">
-          <p>当前未识别弯道，请先在「弯道分析 → 赛道模板」中标注弯道。</p>
-        </section>
-      </div>
-    );
-  }
+  const validCount = session.laps.filter(
+    (l) => l.isValidFlyingLap && l.sessionTag !== 'simulated' && l.sessionTag !== 'external_ref',
+  ).length;
 
   return (
-    <div className="coach-cockpit">
-      {/* Left Rail: Real Full-Track Context + Priority Corners */}
-      <aside className="coach-sidebar">
-        <TrackContextMiniMap
-          session={session}
-          activeCorner={activeCorner}
-          onSelectCorner={choose}
-        />
-        <div className="coach-priority-panel">
-          <div className="coach-priority-head">
-            <h3>
-              <Flame size={14} className="text-amber-400" />
-              提速优先级
-            </h3>
-            <span>{session.corners.length} 弯</span>
-          </div>
-          <div className="coach-priority-scroll">
-            {sortedByPotential.map((turn, idx) => {
-              const active = turn.id === activeCorner.id;
-              const gain =
-                turn.physicsPotentialSec > 0.02
-                  ? turn.physicsPotentialSec
-                  : Math.max(0, turn.deltaSeconds);
-              return (
-                <button
-                  key={turn.id}
-                  className="coach-rank"
-                  aria-pressed={active}
-                  onClick={() => choose(turn.id)}
-                >
-                  <div className="flex items-center gap-1.5 truncate">
-                    <span className="coach-num text-[11px] opacity-55">0{idx + 1}</span>
-                    <b>{turn.name}</b>
-                    <small className="coach-rank-pb">L{turn.bestSegmentLapNumber}</small>
-                  </div>
-                  <span className="coach-num text-xs">
-                    {gain > 0.01 ? `-${gain.toFixed(2)}s` : '近极限'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {c && (
-            <div className="coach-quick-links">
-              <button onClick={() => inspect(c, false)}>
-                <Activity size={13} />
-                遥测波形
-              </button>
-              <button onClick={() => inspect(c, true)}>
-                <Play size={13} />
-                双圈视频
-              </button>
-            </div>
+    <div className="coach-shell">
+      <div className="coach-subbar">
+        <div className="segmented-tabs" role="tablist" aria-label="AI 赛车教练分析维度">
+          <button
+            type="button"
+            role="tab"
+            aria-pressed={subView === 'line'}
+            onClick={() => setSubView('line')}
+          >
+            <Compass size={13} />
+            走线与动力学实验室
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-pressed={subView === 'matrix'}
+            onClick={() => setSubView('matrix')}
+          >
+            <Grid3X3 size={13} />
+            多圈稳定性 AI 诊断
+          </button>
+          {applyTrack && (
+            <button
+              type="button"
+              role="tab"
+              aria-pressed={subView === 'track'}
+              onClick={() => setSubView('track')}
+            >
+              <MapPinned size={13} />
+              起终点 / 分段校准
+            </button>
           )}
         </div>
-      </aside>
+        <div className="coach-subbar-meta">
+          <span>本节 {validCount} 圈</span>
+          <span>
+            模拟极限 <b className="coach-num text-emerald-400">{session.physicsLimitLapTime.toFixed(2)}s</b>
+          </span>
+          <span>
+            拼接最优 <b className="coach-num text-sky-400">{session.theoreticalBestLapTime.toFixed(2)}s</b>
+          </span>
+        </div>
+      </div>
 
-      {/* Center Stage + Right AI Improvement Rail */}
-      <CoachLineSimulator
-        session={session}
-        corner={activeCorner}
-        onExportNote={
-          c
-            ? () => save(note(session, plan, c, o), 'ApexKart-' + c.turn.id + '-' + o.goal)
-            : undefined
-        }
-      />
+      {subView === 'track' && applyTrack ? (
+        <div className="coach-track-panel">
+          <TrackEditor track={session.track} apply={applyTrack} active={true} />
+        </div>
+      ) : subView === 'matrix' ? (
+        <StabilityMatrixCoach
+          session={session}
+          selectedCornerId={activeCorner?.id ?? ''}
+          onSelectCorner={choose}
+          onOpenLineLab={(cornerId) => {
+            choose(cornerId);
+            setSubView('line');
+          }}
+          onCompareInDesk={(refLap, targetLap, cornerId) => {
+            if (onCompareInDesk) onCompareInDesk(refLap, targetLap, cornerId);
+          }}
+          onCompareInVideo={(refLap, targetLap, startS, endS, name) => {
+            if (onCompareInVideo) onCompareInVideo(refLap, targetLap, startS, endS, name);
+          }}
+        />
+      ) : !activeCorner ? (
+        <div className="race coach">
+          <section className="race-panel text-center">
+            <p>当前未识别弯道，请切换到「起终点 / 分段校准」标注赛道起终点与弯道。</p>
+          </section>
+        </div>
+      ) : (
+        <div className="coach-cockpit">
+          {/* Left Rail: Real Full-Track Context + Priority Corners */}
+          <aside className="coach-sidebar">
+            <TrackContextMiniMap
+              session={session}
+              activeCorner={activeCorner}
+              onSelectCorner={choose}
+            />
+            <div className="coach-priority-panel">
+              <div className="coach-priority-head">
+                <h3>
+                  <Flame size={14} className="text-amber-400" />
+                  提速优先级
+                </h3>
+                <span>{session.corners.length} 弯</span>
+              </div>
+              <div className="coach-priority-scroll">
+                {sortedByPotential.map((turn, idx) => {
+                  const active = turn.id === activeCorner.id;
+                  const gain =
+                    turn.physicsPotentialSec > 0.02
+                      ? turn.physicsPotentialSec
+                      : Math.max(0, turn.deltaSeconds);
+                  return (
+                    <button
+                      key={turn.id}
+                      className="coach-rank"
+                      aria-pressed={active}
+                      onClick={() => choose(turn.id)}
+                    >
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="coach-num text-[11px] opacity-55">0{idx + 1}</span>
+                        <b>{turn.name}</b>
+                        <small className="coach-rank-pb">L{turn.bestSegmentLapNumber}</small>
+                      </div>
+                      <span className="coach-num text-xs">
+                        {gain > 0.01 ? `-${gain.toFixed(2)}s` : '近极限'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {c && (
+                <div className="coach-quick-links">
+                  <button onClick={() => inspect(c, false)}>
+                    <Activity size={13} />
+                    遥测波形
+                  </button>
+                  <button onClick={() => inspect(c, true)}>
+                    <Play size={13} />
+                    双圈视频
+                  </button>
+                </div>
+              )}
+            </div>
+          </aside>
+
+          {/* Center Stage + Right AI Improvement Rail */}
+          <CoachLineSimulator
+            session={session}
+            corner={activeCorner}
+            onExportNote={
+              c
+                ? () => save(note(session, plan, c, o), 'ApexKart-' + c.turn.id + '-' + o.goal)
+                : undefined
+            }
+          />
+        </div>
+      )}
     </div>
   );
 }

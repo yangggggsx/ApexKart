@@ -2054,6 +2054,46 @@ footer {
   cursor: pointer;
 }
 
+/* Unified AI Coach Shell (Line Lab + Multi-Lap AI Stability Matrix + Track Calibration) */
+.coach-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  height: calc(100vh - 56px);
+  min-height: 540px;
+  background: #000000;
+}
+.coach-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 12px;
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.coach-subbar .segmented-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.coach-subbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.coach-track-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--surface);
+  padding: 16px;
+}
+
 /* Single-Screen 3-Column AI Coach Cockpit */
 .coach-cockpit {
   display: grid;
@@ -2061,8 +2101,222 @@ footer {
   gap: var(--gap);
   align-items: stretch;
   background: #000000;
-  height: calc(100vh - 56px);
-  min-height: 540px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Multi-Lap AI Stability Matrix & Cross-Curve Diagnostic Cockpit */
+.stab-cockpit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 338px;
+  gap: var(--gap);
+  flex: 1;
+  min-height: 0;
+  background: #000000;
+}
+@media (max-width: 1120px) {
+  .coach-shell {
+    height: auto;
+  }
+  .stab-cockpit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.stab-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  min-width: 0;
+  min-height: 0;
+}
+.stab-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.stab-matrix-panel {
+  background: var(--surface);
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.stab-matrix-scroll {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #2c2c32 #0c0c0e;
+}
+.stab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.stab-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #101013;
+  color: var(--muted);
+  font-weight: 600;
+  text-align: left;
+  padding: 7px 9px;
+  border-bottom: 1px solid #1d1d22;
+  white-space: nowrap;
+}
+.stab-table td {
+  padding: 6px 9px;
+  border-bottom: 1px solid #151519;
+  cursor: pointer;
+}
+.stab-table tbody tr:hover td {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+.stab-table tbody tr.is-selected td:first-child {
+  box-shadow: inset 3px 0 0 #f59e0b;
+}
+.stab-table tbody tr.is-selected {
+  background: rgba(245, 158, 11, 0.06);
+}
+.stab-cell {
+  text-align: center;
+  font-size: 11px;
+  min-width: 52px;
+  transition: outline 0.12s ease;
+}
+.stab-cell.is-cell-active {
+  outline: 1.5px solid #fbbf24;
+  outline-offset: -1.5px;
+}
+.stab-tag {
+  display: inline-block;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-radius: 2px;
+}
+.stab-tag-brake {
+  background: rgba(251, 113, 133, 0.16);
+  color: #fda4af;
+}
+.stab-tag-apex {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+.stab-tag-line {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+.stab-tag-exit {
+  background: rgba(167, 139, 250, 0.18);
+  color: #c4b5fd;
+}
+.stab-tag-ok {
+  background: rgba(52, 211, 153, 0.15);
+  color: #6ee7b7;
+}
+.stab-chart-panel {
+  background: var(--surface);
+  padding: 10px 14px 8px;
+  flex-shrink: 0;
+}
+.stab-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.stab-chart-readout {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 11.5px;
+  color: #d4d4d8;
+  border-top: 1px solid #18181c;
+  margin-top: 2px;
+  padding-top: 4px;
+}
+.stab-rail {
+  background: var(--surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+.stab-rail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #19191d;
+}
+.stab-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.stab-kpi {
+  background: #121215;
+  padding: 7px 9px;
+}
+.stab-kpi small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.stab-kpi strong {
+  font-size: 12.5px;
+}
+.stab-causes-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: #2c2c32 #0c0c0e;
+}
+.stab-rail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #19191d;
+}
+.stab-rail-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #16161a;
+  color: #e4e4e7;
+  border: 1px solid #26262c;
+  cursor: pointer;
+}
+.stab-rail-actions button:hover {
+  background: #1f1f25;
+}
+.stab-rail-actions button.stab-btn-primary {
+  background: #f59e0b;
+  color: #000000;
+  border-color: #f59e0b;
+}
+.stab-rail-actions button.stab-btn-primary:hover {
+  background: #fbbf24;
 }
 @media (max-width: 1120px) {
   .coach-cockpit {

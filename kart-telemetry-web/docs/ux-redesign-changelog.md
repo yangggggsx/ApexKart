@@ -52,7 +52,8 @@
 | `v39-unified-first-principles-ode` | `633236e` | **第三十一轮彻底移除事后高斯平滑，重构为统一第一性原理状态空间 ODE 求解器**：彻底删除 `smoothVelocityProfileTimeDomain` 事后模糊滤波；在 `vehicleDynamics.ts` 构建唯一统一的 `solveUnifiedKartDynamics`（2 阶梯形积分 + 有限加加速度前瞻最优刹车控制 + 功率-风阻方程 + Pacejka $u_y^3$ 侧偏拖滞 + 车速分级离心离合滞后），工作台模拟圈、全圈 AI 线与单弯分析彻底共用同一套微分方程，所有曲线弧度与谷底均由牛顿动力学自然解出；同步修复高抓地/高速真实 VBOX（25 Hz Road America 280 km/h）上限截断与出弯响应时间去重辨识 |
 | `v40-gps-envelope-unified-line` | `185db8b` | **第三十二轮纯单节 GPS 最内/最外轨包络边界 + 全站轨迹与物理 100% 打通**：彻底把物理赛道边界与卫星底图脱钩——不再凭空虚构 7~8m 假路宽、也不再用有偏移的卫星图像素自动覆盖物理边界，直接以**本节全部有效飞驰圈 GPS 轨迹的最内侧与最外侧**作为真实可行驶边界（天然尊重 T3 躲路肩与 T2 贴墙直道）；并将**工作台模拟圈、遥测曲线、赛道图模拟线、AI 赛车教练绿线、走线动画与导出 MP4 视频** 100% 统一到同一条 GPS 包络内最优轨迹与同一套 ODE 求解器 |
 | `v41-per-corner-grip-calibration` | `e242310` | **第三十三轮逐弯物理标定闭环（修复部分弯道模拟极限反比实跑慢的偏差）**：修正三处导致局部弯道极限偏低的参数与数值错配——① 横抓/纯制动改取 `P99` 外包络、直道 OLS 加速改取 `P92`、拖滞/滞后改取干净出弯下界，消除入出弯过渡段对峰值抓地的稀释；② 横向重心转移限速 `vTransfer` 仅对真 S 弯正负曲率反转生效（不再误限单向重刹入弯）；③ 统计本节全部有效圈逐米实测路面抓地并用同一弦曲率算子保持估计一致，确保单弯模拟极限不再违背本车已实测证明的物理下限 |
-| `v42-gps-envelope-on-real-satellite-map` | *(最新)* | **第三十四轮纯 GPS 包络边界直接渲染在真实卫星地图上 + 修正同尺对比误判重合**：保持物理边界 100% 仅由本节实测 GPS 最内/最外轨决定（不受卫星图偏移干扰），同时默认直接叠加在 **Esri/高德真实卫星航拍图** 上渲染虚线 GPS 包络、多圈实跑、绿线 AI 赛车线与导出 MP4 视频；并修正 `sameLineRes` 与 `optRes` 的不对称下限偏置，加入时间最优混合搜索，杜绝 AI 走线被误判回退成与 PB 完全重合 |
+| `v42-gps-envelope-on-real-satellite-map` | `7bca7d0` | **第三十四轮纯 GPS 包络边界直接渲染在真实卫星地图上 + 修正同尺对比误判重合**：保持物理边界 100% 仅由本节实测 GPS 最内/最外轨决定（不受卫星图偏移干扰），同时默认直接叠加在 **Esri/高德真实卫星航拍图** 上渲染虚线 GPS 包络、多圈实跑、绿线 AI 赛车线与导出 MP4 视频；并修正 `sameLineRes` 与 `optRes` 的不对称下限偏置，加入时间最优混合搜索，杜绝 AI 走线被误判回退成与 PB 完全重合 |
+| `v43-unified-ai-coach-stability-matrix` | *(最新)* | **第三十五轮整合「弯道分析 + AI 赛车教练」+ 新增多圈稳定性 AI 根因诊断维度**：顶栏精简为 `遥测工作台` / `AI 赛车教练` / `视频复盘` 三大主入口；在 `AI 赛车教练` 内整合「走线与动力学实验室」「多圈稳定性 AI 诊断」「起终点/分段校准」三视角；新增 `stabilityDiagnostics.ts` 与 `StabilityMatrixCoach.tsx`，横向对比本节全部有效圈速度/刹车/走线/滑行曲线，自动定位最不稳定的弯道与皮尔逊相关性根因（刹车漂移 / 弯心带速起伏 / 走线不统一 / 出弯开油起伏），配全圈多圈速度曲线叠图与一键跳回走线实验室/工作台/视频对比 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 
@@ -417,12 +418,22 @@ git reset --hard v3-video-studio-calibration
 - **修复 AI 线被误判成「全段重合」**：
   - 此前 `sameLineRes` 与 `optRes` 使用了不对称的 `enforcePbFloor` 比较，导致偶发回退成 PB 原轨（截图中入弯/弯心/出弯全部重合）；现统一改为对称的曲率条件实测一致性法则，并新增 GPS 包络内混合线搜索，确保 AI 线在每处有真实横向空间的弯角都能稳定展现比 PB 更快的真实走线差异。
 
+### 35. 第三十五轮整合「弯道分析 + AI 赛车教练」与多圈稳定性 AI 根因诊断引擎（`v43`）
+- **新增 / 修改文件**：`src/telemetry/stabilityDiagnostics.ts`、`src/components/StabilityMatrixCoach.tsx`、`src/components/PersonalCoach.tsx`、`src/App.tsx`、`src/workstation.css`、`tests/personalCoach.test.ts`
+- **顶栏彻底去重（4 页 → 3 页极简闭环）**：移除与 AI 赛车教练高度重叠的独立「弯道分析」一级标签，顶栏收拢为 **`遥测工作台` / `AI 赛车教练` / `视频复盘`** 三大主入口；将低频的「起终点/分段校准」收纳进 AI 赛车教练子切换。
+- **多圈稳定性 AI 根因诊断引擎（`stabilityDiagnostics.ts`）**：
+  - 针对本节全部有效飞驰圈，在每个弯道自动对齐并提取各圈的**刹车起始点、入弯速、弯心最低速、弯心横向偏移、收油滑行时间、出弯速**及完整速度曲线；
+  - 计算每弯波动标准差 $\sigma$、稳定分（0–100）与快/慢圈组均值落差，并计算各物理因子与单弯耗时损失的**皮尔逊相关系数 $r$**，自动识别并排序真正导致不稳定的根因（**刹车点漂移 / 弯心带速起伏 / 走线不统一 / 出弯开油起伏**）。
+- **多圈热力矩阵 + 横向多圈速度曲线叠图（`StabilityMatrixCoach.tsx`）**：
+  - 左侧上方为 `T1–Tn × L1–Lm` 热力矩阵（含 AI 诊断主因徽章与波动 $\sigma$）；点击任意弯道或单圈格，下方实时叠绘该弯**全部有效圈速度曲线 + 统一 ODE AI 极限虚线**（标出最快/最慢/选中单圈与入弯/弯心/出弯参照线）；
+  - 右侧展示快慢组核心物理对比、AI 根因拆解建议，以及一键直达 **「去走线实验室看这弯」「工作台比快/慢圈」「视频比快/慢圈」**。
+
 ---
 
 ## 四、验证结果与环境说明
 
 - **TypeScript 严格类型检查**（`tsc -p tsconfig.test.json`）：**通过（0 错误）**
-- **核心单元测试（Vitest）**：`analysis`、`distanceVideo`、`export`、`history`、`imports`、`personalCoach`、`phase2` 共 **7 个测试文件 / 95 条测试用例全部通过**（含全圈闭环连续性、连弯衔接与横向重心转移回归测试）。
+- **核心单元测试（Vitest）**：`analysis`、`distanceVideo`、`export`、`history`、`imports`、`personalCoach`、`phase2` 共 **7 个测试文件 / 96 条测试用例全部通过**（含统一第一性原理 ODE、纯 GPS 包络、多圈稳定性 AI 根因诊断回归测试）。
 - **关于本机 `node_modules` 的 iCloud 提示**：
   - 排查构建耗时时发现项目所在目录位于 macOS `~/Desktop`（已开启 iCloud 桌面同步），其中 `kart-telemetry-web/node_modules/lucide-react` 与 `jsdom` 等大量小文件处于 iCloud `dataless`（仅云端占位）状态，导致离线全量打包（`vite build`）或 `jsdom` 测试读取时会被 macOS 逐个拉取而变慢。
   - **建议**：在访达中右键 `kart-telemetry-web/node_modules` 选择「立即下载 / 始终保留下载」，或在本地终端执行一次 `cd kart-telemetry-web && npm ci && npm run check`，即可恢复秒级全量构建与全部 8 个测试文件快速通过。
