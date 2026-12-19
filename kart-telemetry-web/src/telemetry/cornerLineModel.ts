@@ -353,9 +353,6 @@ function solveGeometricAiLine(
   d[0] = clamp(outsideEnd(0), lo[0], hi[0]);
   d[n - 1] = clamp(outsideEnd(n - 1), lo[n - 1], hi[n - 1]);
 
-  const cornerSpan = Math.max(1, exitIdx - entryIdx);
-  const lateApexIdx = clamp(Math.round(apexIdx + cornerSpan * 0.08), entryIdx + 1, exitIdx - 1);
-
   for (let iter = 0; iter < 140; iter++) {
     for (let i = 1; i < n - 1; i++) {
       const pPrevX = spine[i - 1].x + spine[i - 1].nx * d[i - 1];
@@ -364,15 +361,7 @@ function solveGeometricAiLine(
       const pNextY = spine[i + 1].y + spine[i + 1].ny * d[i + 1];
       const mx = 0.5 * (pPrevX + pNextX);
       const my = 0.5 * (pPrevY + pNextY);
-      let dTarget = (mx - spine[i].x) * spine[i].nx + (my - spine[i].y) * spine[i].ny;
-
-      // Gentle late-apex shaping: stay slightly wider before apex, kiss inside kerb slightly after geometric apex
-      if (i >= entryIdx && i < apexIdx) {
-        dTarget -= insideSign * 0.045;
-      } else if (i >= apexIdx && i <= lateApexIdx + 2) {
-        dTarget += insideSign * 0.04;
-      }
-
+      const dTarget = (mx - spine[i].x) * spine[i].nx + (my - spine[i].y) * spine[i].ny;
       d[i] = clamp(d[i] + 0.55 * (dTarget - d[i]), lo[i], hi[i]);
     }
   }
@@ -600,7 +589,7 @@ export function buildCornerLineAnalysis(
     realSpreadM = Math.max(realSpreadM, maxIn - minIn);
   }
 
-  const trackWidthM = Math.max(requestedTrackWidthM, realSpreadM + 2.0);
+  const trackWidthM = Math.max(requestedTrackWidthM, realSpreadM + 2.2);
   const halfW = trackWidthM * 0.5;
   const cornerLenS = Math.max(14, corner.exitS - corner.entryS);
   const sigma = Math.max(10, cornerLenS * 0.48);

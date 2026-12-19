@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Layers, Pause, Play, RotateCcw, Sparkles } from 'lucide-react';
+import { Download, Flame, Layers, Pause, Play, RotateCcw, Sparkles, Target } from 'lucide-react';
 import {
   buildCornerLineAnalysis,
   diagnoseLineComparison,
@@ -9,12 +9,12 @@ import {
   type ProjectedLapLine,
 } from '../telemetry/cornerLineModel';
 import type { CornerSegment, SessionAnalytics } from '../telemetry/types';
-
-type CompareMode = 'multi' | 'ai';
+import { usePlotSize } from './usePlotSize';
 
 type Props = {
   session: SessionAnalytics;
   corner: CornerSegment;
+  onExportNote?: () => void;
 };
 
 type DisplayPoint = {
@@ -55,15 +55,10 @@ function interpolateByTime(series: DisplayPoint[], t: number): DisplayPoint {
 }
 
 function paceColor(pace01: number, alpha = 0.42): string {
-  // Emerald (0) -> Amber (0.5) -> Rose (1)
   const hue = Math.round(156 - Math.max(0, Math.min(1, pace01)) * 150);
   return `hsla(${hue}, 82%, 58%, ${alpha})`;
 }
 
-/**
- * Applies optional lateral deviation magnification (1x / 2x / 3x) around the smooth corridor
- * centerline so real 0.5m–1.5m karting line differences become clearly visible.
- */
 function buildVisualGeometry(
   analysis: CornerLineAnalysis,
   refLine: ProjectedLapLine,
@@ -152,13 +147,13 @@ function drawKart(
   ctx.rotate(angle);
 
   ctx.shadowColor = fill;
-  ctx.shadowBlur = 12 * scaleUi;
+  ctx.shadowBlur = 11 * scaleUi;
 
-  const L = 20 * scaleUi;
-  const W = 12 * scaleUi;
+  const L = 19 * scaleUi;
+  const W = 11.5 * scaleUi;
   ctx.fillStyle = fill;
   ctx.beginPath();
-  ctx.roundRect(-L * 0.5, -W * 0.5, L, W, 3.5 * scaleUi);
+  ctx.roundRect(-L * 0.5, -W * 0.5, L, W, 3 * scaleUi);
   ctx.fill();
 
   ctx.shadowBlur = 0;
@@ -169,15 +164,15 @@ function drawKart(
 
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(L * 0.38, 0, 1.8 * scaleUi, 0, Math.PI * 2);
+  ctx.arc(L * 0.38, 0, 1.7 * scaleUi, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
   ctx.save();
-  ctx.font = `600 ${Math.round(11.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+  ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
   ctx.textAlign = 'center';
-  const ly = y + labelSide * 19 * scaleUi;
-  ctx.fillStyle = 'rgba(11, 11, 12, 0.82)';
+  const ly = y + labelSide * 18 * scaleUi;
+  ctx.fillStyle = 'rgba(11, 11, 12, 0.85)';
   const tw = ctx.measureText(label).width + 10 * scaleUi;
   ctx.fillRect(x - tw * 0.5, ly - 10 * scaleUi, tw, 15 * scaleUi);
   ctx.fillStyle = fill;
@@ -198,14 +193,14 @@ function renderCornerFrame(
   lateralMag: number,
   timeSec: number,
 ) {
-  const scaleUi = w / 960;
+  const scaleUi = Math.max(0.76, Math.min(1.15, Math.min(w / 820, h / 500)));
   ctx.fillStyle = '#0b0b0c';
   ctx.fillRect(0, 0, w, h);
 
   // Subtle architectural grid
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.032)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
   ctx.lineWidth = 1;
-  const step = 48 * scaleUi;
+  const step = 44 * scaleUi;
   for (let gx = 0; gx < w; gx += step) {
     ctx.beginPath();
     ctx.moveTo(gx, 0);
@@ -219,9 +214,9 @@ function renderCornerFrame(
     ctx.stroke();
   }
 
-  const padX = 56 * scaleUi;
-  const topSpace = 52 * scaleUi;
-  const bottomSpace = 66 * scaleUi;
+  const padX = 48 * scaleUi;
+  const topSpace = 36 * scaleUi;
+  const bottomSpace = 56 * scaleUi;
   const drawW = Math.max(100, w - padX * 2);
   const drawH = Math.max(100, h - topSpace - bottomSpace);
   const spanX = Math.max(10, vis.bounds.maxX - vis.bounds.minX);
@@ -236,7 +231,7 @@ function renderCornerFrame(
     sy: centerScreenY - (wy - cy) * scale,
   });
 
-  // 1. Reconstructed asphalt polygon (NOT centered on driver's line!)
+  // 1. Reconstructed asphalt polygon around real multi-lap envelope
   ctx.beginPath();
   vis.leftEdge.forEach((p, i) => {
     const pt = toScreen(p.x, p.y);
@@ -251,11 +246,10 @@ function renderCornerFrame(
   ctx.fillStyle = '#15181e';
   ctx.fill();
 
-  // Outer & inner white edge lines
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-  ctx.lineWidth = 1.6 * scaleUi;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+  ctx.lineWidth = 1.5 * scaleUi;
   for (const edge of [vis.leftEdge, vis.rightEdge]) {
     ctx.beginPath();
     edge.forEach((p, i) => {
@@ -266,7 +260,7 @@ function renderCornerFrame(
     ctx.stroke();
   }
 
-  // Painted red-and-white inside apex kerb along the inner corner boundary
+  // Painted red-and-white inside apex kerb
   const kerbStart = Math.max(1, analysis.entryIdx);
   const kerbEnd = Math.min(vis.innerEdge.length - 1, analysis.exitIdx);
   for (let i = kerbStart; i < kerbEnd; i++) {
@@ -276,25 +270,11 @@ function renderCornerFrame(
     ctx.moveTo(a.sx, a.sy);
     ctx.lineTo(b.sx, b.sy);
     ctx.strokeStyle = i % 2 === 0 ? 'rgba(239, 68, 68, 0.85)' : 'rgba(248, 250, 252, 0.82)';
-    ctx.lineWidth = 4.2 * scaleUi;
+    ctx.lineWidth = 4 * scaleUi;
     ctx.stroke();
   }
 
-  // Very subtle corridor centerline dash so outside -> inside -> outside geometry is unmistakable
-  ctx.save();
-  ctx.setLineDash([6 * scaleUi, 9 * scaleUi]);
-  ctx.beginPath();
-  vis.centerLine.forEach((p, i) => {
-    const pt = toScreen(p.x, p.y);
-    if (i === 0) ctx.moveTo(pt.sx, pt.sy);
-    else ctx.lineTo(pt.sx, pt.sy);
-  });
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.lineWidth = 1 * scaleUi;
-  ctx.stroke();
-  ctx.restore();
-
-  // 2. All real session laps heat overlay (fast emerald -> slow rose)
+  // 2. All real session laps heat overlay (emerald fastest -> rose slowest)
   if (showAllLaps && vis.allLapPts.length > 1) {
     for (let k = vis.allLapPts.length - 1; k >= 0; k--) {
       const lap = vis.allLapPts[k];
@@ -304,13 +284,13 @@ function renderCornerFrame(
         if (i === 0) ctx.moveTo(pt.sx, pt.sy);
         else ctx.lineTo(pt.sx, pt.sy);
       });
-      ctx.strokeStyle = paceColor(lap.pace01, 0.34);
+      ctx.strokeStyle = paceColor(lap.pace01, 0.36);
       ctx.lineWidth = 1.4 * scaleUi;
       ctx.stroke();
     }
   }
 
-  // 3. Geometric deviation ribbon between Benchmark & Target lines
+  // 3. Geometric deviation ribbon between the two selected real laps
   ctx.beginPath();
   vis.refPts.forEach((p, i) => {
     const pt = toScreen(p.x, p.y);
@@ -322,10 +302,10 @@ function renderCornerFrame(
     ctx.lineTo(pt.sx, pt.sy);
   }
   ctx.closePath();
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
   ctx.fill();
 
-  // 4. Benchmark Line (emerald)
+  // 4. Benchmark Real Lap (emerald)
   ctx.beginPath();
   vis.refPts.forEach((p, i) => {
     const pt = toScreen(p.x, p.y);
@@ -333,10 +313,10 @@ function renderCornerFrame(
     else ctx.lineTo(pt.sx, pt.sy);
   });
   ctx.strokeStyle = '#34d399';
-  ctx.lineWidth = 3 * scaleUi;
+  ctx.lineWidth = 2.8 * scaleUi;
   ctx.stroke();
 
-  // 5. Target Line (amber)
+  // 5. Target Real Lap (amber)
   ctx.beginPath();
   vis.targetPts.forEach((p, i) => {
     const pt = toScreen(p.x, p.y);
@@ -344,10 +324,10 @@ function renderCornerFrame(
     else ctx.lineTo(pt.sx, pt.sy);
   });
   ctx.strokeStyle = '#f59e0b';
-  ctx.lineWidth = 2.8 * scaleUi;
+  ctx.lineWidth = 2.6 * scaleUi;
   ctx.stroke();
 
-  // Direction chevron at start of corridor
+  // Entry direction chevron
   if (vis.refPts.length > 3) {
     const p0 = toScreen(vis.centerLine[0].x, vis.centerLine[0].y);
     const p1 = toScreen(vis.centerLine[2].x, vis.centerLine[2].y);
@@ -357,15 +337,15 @@ function renderCornerFrame(
     ctx.rotate(ang);
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
     ctx.beginPath();
-    ctx.moveTo(7 * scaleUi, 0);
-    ctx.lineTo(-4 * scaleUi, -4.5 * scaleUi);
-    ctx.lineTo(-4 * scaleUi, 4.5 * scaleUi);
+    ctx.moveTo(6.5 * scaleUi, 0);
+    ctx.lineTo(-4 * scaleUi, -4 * scaleUi);
+    ctx.lineTo(-4 * scaleUi, 4 * scaleUi);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
   }
 
-  // 6. Entry / Apex / Exit phase callout rulers with real-world meter deltas
+  // 6. Entry / Apex / Exit phase callout pins
   const callouts = [
     { idx: analysis.entryIdx, name: '入弯', delta: diag.entry.deltaInsideM },
     { idx: analysis.apexIdx, name: '弯心', delta: diag.apex.deltaInsideM },
@@ -375,7 +355,6 @@ function renderCornerFrame(
     const rp = toScreen(vis.refPts[c.idx].x, vis.refPts[c.idx].y);
     const tp = toScreen(vis.targetPts[c.idx].x, vis.targetPts[c.idx].y);
     const absM = Math.abs(c.delta);
-    // Connector bar
     ctx.beginPath();
     ctx.moveTo(rp.sx, rp.sy);
     ctx.lineTo(tp.sx, tp.sy);
@@ -383,16 +362,14 @@ function renderCornerFrame(
     ctx.lineWidth = 2 * scaleUi;
     ctx.stroke();
 
-    // Marker dot on benchmark
     ctx.beginPath();
-    ctx.arc(rp.sx, rp.sy, 4 * scaleUi, 0, Math.PI * 2);
+    ctx.arc(rp.sx, rp.sy, 3.6 * scaleUi, 0, Math.PI * 2);
     ctx.fillStyle = '#38bdf8';
     ctx.fill();
 
-    // Label offset outward along normal
     const sp = analysis.spine[c.idx];
     const outX = -sp.nx * analysis.insideSign;
-    const outY = sp.ny * analysis.insideSign; // screen Y inverted
+    const outY = sp.ny * analysis.insideSign;
     const midX = (rp.sx + tp.sx) * 0.5 + outX * 26 * scaleUi;
     const midY = (rp.sy + tp.sy) * 0.5 + outY * 26 * scaleUi;
     const tag =
@@ -415,7 +392,7 @@ function renderCornerFrame(
     ctx.fillText(tag, bx + 6 * scaleUi, by + 12.5 * scaleUi);
   }
 
-  // 7. Interpolate & draw animated ghost karts
+  // 7. Dual animated karts
   const rNow = interpolateByTime(vis.refPts, timeSec);
   const tNow = interpolateByTime(vis.targetPts, timeSec);
   const rNext = interpolateByTime(vis.refPts, Math.min(vis.duration, timeSec + 0.08));
@@ -426,88 +403,95 @@ function renderCornerFrame(
   const tPos = toScreen(tNow.x, tNow.y);
   const tNPos = toScreen(tNext.x, tNext.y);
 
-  const rAng = Math.atan2(rNPos.sy - rPos.sy, rNPos.sx - rPos.sx);
-  const tAng = Math.atan2(tNPos.sy - tPos.sy, tNPos.sx - tPos.sx);
-
-  drawKart(ctx, rPos.sx, rPos.sy, rAng, '#34d399', refLabel, scaleUi, -1);
-  drawKart(ctx, tPos.sx, tPos.sy, tAng, '#f59e0b', targetLabel, scaleUi, 1);
-
-  // 8. Top Overlay Strip (minimal, matte)
-  ctx.fillStyle = 'rgba(11, 11, 12, 0.82)';
-  ctx.fillRect(0, 0, w, 42 * scaleUi);
-  ctx.font = `700 ${Math.round(13.5 * scaleUi)}px -apple-system, "SF Pro Display", "PingFang SC", sans-serif`;
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(
-    `${analysis.corner.name} · ${refLabel} vs ${targetLabel}`,
-    18 * scaleUi,
-    26 * scaleUi,
+  drawKart(
+    ctx,
+    rPos.sx,
+    rPos.sy,
+    Math.atan2(rNPos.sy - rPos.sy, rNPos.sx - rPos.sx),
+    '#34d399',
+    refLabel,
+    scaleUi,
+    -1,
+  );
+  drawKart(
+    ctx,
+    tPos.sx,
+    tPos.sy,
+    Math.atan2(tNPos.sy - tPos.sy, tNPos.sx - tPos.sx),
+    '#f59e0b',
+    targetLabel,
+    scaleUi,
+    1,
   );
 
-  // Right side: real-world scale & lateral magnification badge
-  const rightMeta =
-    lateralMag > 1
-      ? `路宽 ${analysis.trackWidthM.toFixed(0)}m · 横向偏差 ${lateralMag}× 放大 · 实测分散 ${analysis.realSpreadM.toFixed(1)}m`
-      : `路宽 ${analysis.trackWidthM.toFixed(0)}m · 1× 真实比例 · 实测分散 ${analysis.realSpreadM.toFixed(1)}m`;
+  // 8. Top Overlay Meta
   ctx.font = `600 ${Math.round(11.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.textAlign = 'right';
-  ctx.fillStyle = lateralMag > 1 ? '#fbbf24' : '#a1a1aa';
-  ctx.fillText(rightMeta, w - 18 * scaleUi, 26 * scaleUi);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#a1a1aa';
+  ctx.fillText(`实跑分散 ${analysis.realSpreadM.toFixed(1)} m · 共 ${analysis.realLaps.length} 圈真实轨迹`, 14 * scaleUi, 22 * scaleUi);
 
-  // 9. Bottom Compact Telemetry Strip + Real 5m Scale Bar
-  const hudY = h - 56 * scaleUi;
-  ctx.fillStyle = '#0f0f11';
-  ctx.fillRect(0, hudY, w, 56 * scaleUi);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = lateralMag > 1 ? '#fbbf24' : '#71717a';
+  ctx.fillText(
+    lateralMag > 1 ? `横向偏差 ${lateralMag}× 放大` : '1× 真实比例',
+    w - 14 * scaleUi,
+    22 * scaleUi,
+  );
+
+  // 9. Bottom Compact Telemetry Strip + 5m Scale Bar
+  const hudY = h - 48 * scaleUi;
+  ctx.fillStyle = '#0e0e10';
+  ctx.fillRect(0, hudY, w, 48 * scaleUi);
   ctx.fillStyle = '#1d1d21';
   ctx.fillRect(0, hudY, w, 1);
 
-  // Live speed readouts
   ctx.textAlign = 'left';
-  ctx.font = `700 ${Math.round(20 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
+  ctx.font = `700 ${Math.round(17 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
   ctx.fillStyle = '#34d399';
-  ctx.fillText(`${rNow.speedKmh.toFixed(1)}`, 18 * scaleUi, hudY + 26 * scaleUi);
-  ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.fillStyle = '#a1a1aa';
-  ctx.fillText(`${refLabel} (km/h)`, 18 * scaleUi, hudY + 44 * scaleUi);
+  ctx.fillText(`${rNow.speedKmh.toFixed(1)}`, 14 * scaleUi, hudY + 22 * scaleUi);
+  ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+  ctx.fillStyle = '#71717a';
+  ctx.fillText(`${refLabel} km/h`, 14 * scaleUi, hudY + 38 * scaleUi);
 
-  ctx.font = `700 ${Math.round(20 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
+  ctx.font = `700 ${Math.round(17 * scaleUi)}px -apple-system, "SF Pro Display", sans-serif`;
   ctx.fillStyle = '#f59e0b';
-  ctx.fillText(`${tNow.speedKmh.toFixed(1)}`, 156 * scaleUi, hudY + 26 * scaleUi);
-  ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
-  ctx.fillStyle = '#a1a1aa';
-  ctx.fillText(`${targetLabel} (km/h)`, 156 * scaleUi, hudY + 44 * scaleUi);
+  ctx.fillText(`${tNow.speedKmh.toFixed(1)}`, 132 * scaleUi, hudY + 22 * scaleUi);
+  ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+  ctx.fillStyle = '#71717a';
+  ctx.fillText(`${targetLabel} km/h`, 132 * scaleUi, hudY + 38 * scaleUi);
 
-  // Live lateral offset at current kart position
   const liveGapM = tNow.insideM - rNow.insideM;
   const distGap = rNow.s - tNow.s;
   ctx.textAlign = 'center';
-  ctx.font = `700 ${Math.round(14 * scaleUi)}px -apple-system, "SF Pro Display", "PingFang SC", sans-serif`;
+  ctx.font = `600 ${Math.round(12.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
   ctx.fillStyle = '#e4e4e7';
-  const livePosText =
+  ctx.fillText(
     Math.abs(liveGapM) >= 0.2
-      ? `当前横向差：${liveGapM > 0 ? '偏内' : '偏外'} ${Math.abs(liveGapM).toFixed(1)} m`
-      : '当前位置走线贴合';
-  ctx.fillText(livePosText, w * 0.52, hudY + 24 * scaleUi);
-  ctx.font = `600 ${Math.round(11.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
+      ? `横向差 ${liveGapM > 0 ? '偏内' : '偏外'} ${Math.abs(liveGapM).toFixed(1)} m`
+      : '当前位置走线贴合',
+    w * 0.54,
+    hudY + 20 * scaleUi,
+  );
+  ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
   ctx.fillStyle = distGap > 0.4 ? '#fb7185' : distGap < -0.4 ? '#34d399' : '#a1a1aa';
   ctx.fillText(
     distGap > 0.4
-      ? `落后 ${distGap.toFixed(1)} m · ${timeSec.toFixed(2)}s / ${vis.duration.toFixed(2)}s`
+      ? `落后 ${distGap.toFixed(1)} m`
       : distGap < -0.4
-        ? `领先 ${Math.abs(distGap).toFixed(1)} m · ${timeSec.toFixed(2)}s / ${vis.duration.toFixed(2)}s`
-        : `并驾齐驱 · ${timeSec.toFixed(2)}s / ${vis.duration.toFixed(2)}s`,
-    w * 0.52,
-    hudY + 43 * scaleUi,
+        ? `领先 ${Math.abs(distGap).toFixed(1)} m`
+        : '并驾齐驱',
+    w * 0.54,
+    hudY + 37 * scaleUi,
   );
 
-  // Real-world 5m longitudinal scale bar on right
+  // 5m scale bar
   const barMeters = 5;
-  const barPx = Math.max(24 * scaleUi, Math.min(120 * scaleUi, barMeters * scale));
-  const bx2 = w - 20 * scaleUi;
+  const barPx = Math.max(22 * scaleUi, Math.min(100 * scaleUi, barMeters * scale));
+  const bx2 = w - 14 * scaleUi;
   const bx1 = bx2 - barPx;
-  const by = hudY + 34 * scaleUi;
-  ctx.strokeStyle = '#a1a1aa';
-  ctx.lineWidth = 2 * scaleUi;
+  const by = hudY + 31 * scaleUi;
+  ctx.strokeStyle = '#71717a';
+  ctx.lineWidth = 1.8 * scaleUi;
   ctx.beginPath();
   ctx.moveTo(bx1, by - 4 * scaleUi);
   ctx.lineTo(bx1, by);
@@ -515,15 +499,102 @@ function renderCornerFrame(
   ctx.lineTo(bx2, by - 4 * scaleUi);
   ctx.stroke();
   ctx.textAlign = 'right';
-  ctx.font = `600 ${Math.round(11 * scaleUi)}px -apple-system, "SF Pro Text", sans-serif`;
-  ctx.fillStyle = '#a1a1aa';
-  ctx.fillText(`纵向比例尺 ${barMeters} m`, bx2, hudY + 20 * scaleUi);
+  ctx.font = `600 ${Math.round(10.5 * scaleUi)}px -apple-system, "SF Pro Text", sans-serif`;
+  ctx.fillStyle = '#71717a';
+  ctx.fillText(`比例尺 ${barMeters} m`, bx2, hudY + 18 * scaleUi);
 }
 
-export function CoachLineSimulator({ session, corner }: Props) {
-  const [mode, setMode] = useState<CompareMode>('multi');
-  const [trackWidthM, setTrackWidthM] = useState<number>(8);
-  const [lateralMag, setLateralMag] = useState<number>(2);
+function buildActionPlan(
+  corner: CornerSegment,
+  diag: CornerPhaseDiagnostics,
+  refLap: ProjectedLapLine,
+  targetLap: ProjectedLapLine,
+): { tag: string; title: string; detail: string }[] {
+  const actions: { tag: string; title: string; detail: string }[] = [];
+
+  // 1. Line adjustment action
+  if (diag.entry.deltaInsideM >= 0.35) {
+    actions.push({
+      tag: '入弯走线',
+      title: `入弯先向外多借 ${diag.entry.deltaInsideM.toFixed(1)} m`,
+      detail: `对比 L${refLap.lapNumber}，本圈入弯偏早向内收，先把车身摆到外侧再切入可把弯弧拉圆。`,
+    });
+  } else if (diag.apex.deltaInsideM <= -0.35) {
+    actions.push({
+      tag: '弯心贴线',
+      title: `弯心向内侧路肩多靠 ${Math.abs(diag.apex.deltaInsideM).toFixed(1)} m`,
+      detail: `当前弯心偏外导致过弯半径缩窄（${diag.apex.targetRadiusM.toFixed(1)}m vs ${diag.apex.refRadiusM.toFixed(1)}m）。`,
+    });
+  } else if (diag.exit.deltaInsideM >= 0.35) {
+    actions.push({
+      tag: '出弯放宽',
+      title: `出弯顺势向外多用 ${diag.exit.deltaInsideM.toFixed(1)} m 路面`,
+      detail: `出弯过早收在内侧会憋住车速，顺势放宽到外侧能更早摆正车头全油。`,
+    });
+  } else if (corner.lineAsymmetryRatio >= 1.25) {
+    actions.push({
+      tag: '切弯时机',
+      title: '略微晚切弯心（晚 Apex）',
+      detail: '弯后段曲率比前半段更急，入弯稍等半拍再切入，把出弯通道打开。',
+    });
+  } else {
+    actions.push({
+      tag: '走线稳定',
+      title: `走线与 L${refLap.lapNumber} 基本一致（最大差 ${diag.maxSepM.toFixed(1)}m）`,
+      detail: '路线方向已经很稳，本弯提速重点放在弯心带速与出弯开油节奏。',
+    });
+  }
+
+  // 2. Speed / rhythm / coasting action
+  const minGap = refLap.minSpeedKmh - targetLap.minSpeedKmh;
+  const idealMinGap = corner.idealMinSpeedKmh - targetLap.minSpeedKmh;
+  if (corner.targetCoastingSeconds >= 0.28) {
+    actions.push({
+      tag: '消除滑行',
+      title: `减少弯中 ${corner.targetCoastingSeconds.toFixed(2)} s 空油滑行`,
+      detail: '收油后滑行过久会白白掉速，松刹后尽早衔接到稳定油门过弯心。',
+    });
+  } else if (minGap >= 1.2) {
+    actions.push({
+      tag: '弯心带速',
+      title: `弯心多带 +${minGap.toFixed(1)} km/h（目标 ${refLap.minSpeedKmh.toFixed(1)}）`,
+      detail: `L${refLap.lapNumber} 在同一弯已验证能跑出 ${refLap.minSpeedKmh.toFixed(1)} km/h，减少入弯过度减速即可追回。`,
+    });
+  } else if (idealMinGap >= 2.0) {
+    actions.push({
+      tag: '抓地潜力',
+      title: `弯心还可多带 +${idealMinGap.toFixed(1)} km/h`,
+      detail: `当前横向抓地仅用到本场上限的 ${corner.gripUtilizationPct}%，车身稳定后可更大胆带速。`,
+    });
+  } else {
+    actions.push({
+      tag: '弯心节奏',
+      title: `保持 ${targetLap.minSpeedKmh.toFixed(1)} km/h 顺滑过弯`,
+      detail: '减少弯中二次修正方向，让轮胎抓地力更均匀地过渡到出弯加速。',
+    });
+  }
+
+  // 3. Exit target action
+  const exitGap = Math.max(refLap.exitSpeedKmh - targetLap.exitSpeedKmh, corner.idealExitSpeedKmh - targetLap.exitSpeedKmh);
+  const exitGoal = Math.max(refLap.exitSpeedKmh, corner.idealExitSpeedKmh);
+  actions.push({
+    tag: '出弯目标',
+    title:
+      exitGap >= 1.0
+        ? `出弯速度拉到 ${exitGoal.toFixed(1)} km/h（+${exitGap.toFixed(1)}）`
+        : `稳住出弯 ${targetLap.exitSpeedKmh.toFixed(1)} km/h 全油节奏`,
+    detail:
+      exitGap >= 1.0
+        ? '优先保出弯而不是硬抢入弯，每多出 2 km/h 会一路赚到下段直道末端。'
+        : '本弯出弯速度已经很扎实，下一节把这套节奏稳定复现到每一圈。',
+  });
+
+  return actions;
+}
+
+export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
+  const [trackWidthM, setTrackWidthM] = useState<number>(7);
+  const [lateralMag, setLateralMag] = useState<number>(1);
   const [showAllLaps, setShowAllLaps] = useState<boolean>(true);
   const [playing, setPlaying] = useState<boolean>(false);
   const [rate, setRate] = useState<number>(0.75);
@@ -532,6 +603,8 @@ export function CoachLineSimulator({ session, corner }: Props) {
   const [exportPct, setExportPct] = useState<number>(0);
   const [exportError, setExportError] = useState<string>('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const { w: wrapW, h: wrapH } = usePlotSize(wrapRef);
 
   const analysis = useMemo(
     () => buildCornerLineAnalysis(session, corner, trackWidthM),
@@ -541,31 +614,32 @@ export function CoachLineSimulator({ session, corner }: Props) {
   const [lapA, setLapA] = useState<number | null>(null);
   const [lapB, setLapB] = useState<number | null>(null);
 
-  // Reset chosen laps cleanly when switching corners or session
   useEffect(() => {
     if (!analysis) return;
     setLapA(analysis.defaultFastLapNumber);
     setLapB(analysis.defaultTargetLapNumber);
-    setTimeSec(analysis.aiLine.durationSec * 0.45);
+    const baseDur = analysis.realLaps[0]?.durationSec ?? 2;
+    setTimeSec(baseDur * 0.48);
     setPlaying(false);
-  }, [analysis?.corner.id, session.sourceName, analysis?.defaultFastLapNumber, analysis?.defaultTargetLapNumber]);
+  }, [
+    analysis?.corner.id,
+    session.sourceName,
+    analysis?.defaultFastLapNumber,
+    analysis?.defaultTargetLapNumber,
+  ]);
 
   const refLine = useMemo(() => {
     if (!analysis) return null;
-    if (mode === 'ai') return analysis.aiLine;
-    return (
-      analysis.realLaps.find((l) => l.lapNumber === lapA) ??
-      analysis.realLaps[0] ??
-      analysis.aiLine
-    );
-  }, [analysis, mode, lapA]);
+    return analysis.realLaps.find((l) => l.lapNumber === lapA) ?? analysis.realLaps[0] ?? null;
+  }, [analysis, lapA]);
 
   const targetLine = useMemo(() => {
     if (!analysis) return null;
     return (
       analysis.realLaps.find((l) => l.lapNumber === lapB) ??
       analysis.realLaps[analysis.realLaps.length - 1] ??
-      analysis.realLaps[0]
+      analysis.realLaps[0] ??
+      null
     );
   }, [analysis, lapB]);
 
@@ -576,18 +650,20 @@ export function CoachLineSimulator({ session, corner }: Props) {
 
   const diag = useMemo(() => {
     if (!analysis || !refLine || !targetLine) return null;
-    return diagnoseLineComparison(analysis, refLine, targetLine, mode === 'ai');
-  }, [analysis, refLine, targetLine, mode]);
+    return diagnoseLineComparison(analysis, refLine, targetLine, false);
+  }, [analysis, refLine, targetLine]);
 
-  const refLabel =
-    mode === 'ai'
-      ? 'AI 外-内-外'
-      : refLine
-        ? `L${refLine.lapNumber}${refLine.rank === 1 ? ' (本弯最快)' : ''}`
-        : '标杆圈';
+  const actions = useMemo(() => {
+    if (!diag || !refLine || !targetLine) return [];
+    return buildActionPlan(corner, diag, refLine, targetLine);
+  }, [corner, diag, refLine, targetLine]);
+
+  const refLabel = refLine
+    ? `L${refLine.lapNumber}${refLine.rank === 1 ? ' 最快' : ''}`
+    : '标杆圈';
   const targetLabel = targetLine ? `L${targetLine.lapNumber}` : '对比圈';
 
-  // Playback loop (only when playing & canvas 2D context exists)
+  // Playback loop (guarded for headless test environment)
   useEffect(() => {
     if (!playing || !vis) return;
     if (!canvasRef.current?.getContext('2d')) return;
@@ -606,16 +682,15 @@ export function CoachLineSimulator({ session, corner }: Props) {
     return () => cancelAnimationFrame(raf);
   }, [playing, rate, vis]);
 
-  // Draw canvas whenever geometry or scrub time changes
+  // Responsive canvas drawing fitted to exact wrap dimensions
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !analysis || !vis || !diag) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const rect = canvas.getBoundingClientRect();
-    const cssW = Math.max(320, rect.width || 960);
-    const cssH = Math.round(cssW * (9 / 16));
+    const cssW = Math.max(320, wrapW || 720);
+    const cssH = Math.max(260, wrapH || 440);
     if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
       canvas.width = Math.round(cssW * dpr);
       canvas.height = Math.round(cssH * dpr);
@@ -636,7 +711,7 @@ export function CoachLineSimulator({ session, corner }: Props) {
       Math.min(vis.duration, timeSec),
     );
     ctx.restore();
-  }, [analysis, vis, diag, refLabel, targetLabel, showAllLaps, lateralMag, timeSec]);
+  }, [analysis, vis, diag, refLabel, targetLabel, showAllLaps, lateralMag, timeSec, wrapW, wrapH]);
 
   const handleExportVideo = async () => {
     if (!analysis || !vis || !diag || exporting) return;
@@ -658,10 +733,7 @@ export function CoachLineSimulator({ session, corner }: Props) {
         format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
         target: new BufferTarget(),
       });
-      const source = new CanvasSource(offscreen, {
-        codec: 'avc',
-        bitrate: 4_500_000,
-      });
+      const source = new CanvasSource(offscreen, { codec: 'avc', bitrate: 4_500_000 });
       output.addVideoTrack(source, { frameRate: fps });
       await output.start();
 
@@ -695,7 +767,7 @@ export function CoachLineSimulator({ session, corner }: Props) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `ApexKart-${corner.id}-line-analysis.mp4`;
+      a.download = `ApexKart-${corner.id}-multi-lap.mp4`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 15000);
       setExportPct(100);
@@ -709,296 +781,300 @@ export function CoachLineSimulator({ session, corner }: Props) {
   if (!analysis || !vis || !diag || !refLine || !targetLine) {
     return (
       <section className="race-panel text-center">
-        <p>该弯道有效采样点不足，暂无法生成走线分析。</p>
+        <p>该弯道有效采样点不足，暂无法生成走线对比。</p>
       </section>
     );
   }
 
-  const timeDeltaSec = targetLine.durationSec - refLine.durationSec;
+  const lapDeltaSec = targetLine.durationSec - refLine.durationSec;
 
   return (
-    <section className="coach-sim-panel space-y-2.5" aria-label="AI 走线对比演示">
-      {/* Toolbar */}
-      <div className="coach-sim-toolbar">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Sparkles size={15} className="text-amber-400" />
-            AI 走线对比演示 · {corner.name}
-          </h3>
-          <div className="segmented-tabs">
-            <button aria-pressed={mode === 'multi'} onClick={() => setMode('multi')}>
-              多圈实跑对比
-            </button>
-            <button aria-pressed={mode === 'ai'} onClick={() => setMode('ai')}>
-              AI 几何理想线
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {mode === 'multi' && analysis.realLaps.length > 0 && (
-            <>
-              <label className="coach-inline-ctl">
-                <span className="text-emerald-400">绿线</span>
-                <select
-                  aria-label="选择标杆实跑圈"
-                  value={refLine.lapNumber}
-                  onChange={(e) => setLapA(+e.target.value)}
-                >
-                  {analysis.realLaps.map((l) => (
-                    <option key={l.lapNumber} value={l.lapNumber}>
-                      L{l.lapNumber} · {l.durationSec.toFixed(2)}s{l.rank === 1 ? ' (最快)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="coach-inline-ctl">
-                <span className="text-amber-400">黄线</span>
-                <select
-                  aria-label="选择对比实跑圈"
-                  value={targetLine.lapNumber}
-                  onChange={(e) => setLapB(+e.target.value)}
-                >
-                  {analysis.realLaps.map((l) => (
-                    <option key={l.lapNumber} value={l.lapNumber}>
-                      L{l.lapNumber} · {l.durationSec.toFixed(2)}s
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
-          )}
-
-          {mode === 'ai' && (
+    <>
+      {/* Center Column: Real Multi-Lap Corner Comparison Canvas */}
+      <section className="coach-sim-panel" aria-label="AI 走线对比演示">
+        <div className="coach-sim-toolbar">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
+              <Sparkles size={14} className="text-amber-400" />
+              AI 走线对比演示 · {corner.name}
+            </h3>
             <label className="coach-inline-ctl">
-              <span className="text-amber-400">你的圈</span>
+              <span className="text-emerald-400">绿线</span>
               <select
-                aria-label="选择要与 AI 理想线对比的圈"
+                aria-label="选择标杆实跑圈"
+                value={refLine.lapNumber}
+                onChange={(e) => setLapA(+e.target.value)}
+              >
+                {analysis.realLaps.map((l) => (
+                  <option key={l.lapNumber} value={l.lapNumber}>
+                    L{l.lapNumber} · {l.durationSec.toFixed(2)}s{l.rank === 1 ? ' 最快' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="coach-inline-ctl">
+              <span className="text-amber-400">黄线</span>
+              <select
+                aria-label="选择对比实跑圈"
                 value={targetLine.lapNumber}
                 onChange={(e) => setLapB(+e.target.value)}
               >
                 {analysis.realLaps.map((l) => (
                   <option key={l.lapNumber} value={l.lapNumber}>
-                    L{l.lapNumber} · {l.durationSec.toFixed(2)}s{l.rank === 1 ? ' (最快)' : ''}
+                    L{l.lapNumber} · {l.durationSec.toFixed(2)}s
                   </option>
                 ))}
               </select>
             </label>
-          )}
+          </div>
 
-          <label className="coach-inline-ctl" title="叠加本场所有有效圈真实 GPS 轨迹（绿快→红慢）">
-            <input
-              type="checkbox"
-              checked={showAllLaps}
-              onChange={(e) => setShowAllLaps(e.target.checked)}
-            />
-            <Layers size={12} />
-            <span>全部 {analysis.realLaps.length} 圈</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label className="coach-inline-ctl" title="叠加本场所有有效圈真实 GPS 轨迹（绿快→红慢）">
+              <input
+                type="checkbox"
+                checked={showAllLaps}
+                onChange={(e) => setShowAllLaps(e.target.checked)}
+              />
+              <Layers size={12} />
+              <span>全部 {analysis.realLaps.length} 圈</span>
+            </label>
 
-          <div className="segmented-tabs" role="group" aria-label="横向走线差放大倍率">
-            {[1, 2, 3].map((m) => (
-              <button
-                key={m}
-                aria-pressed={lateralMag === m}
-                onClick={() => setLateralMag(m)}
-                title={m === 1 ? '1× 真实几何比例' : `横向偏差放大 ${m} 倍，便于看清 0.5m 级走线差`}
+            <div className="segmented-tabs" role="group" aria-label="横向走线差放大倍率">
+              {[1, 2, 3].map((m) => (
+                <button
+                  key={m}
+                  aria-pressed={lateralMag === m}
+                  onClick={() => setLateralMag(m)}
+                  title={m === 1 ? '1× 真实几何比例' : `横向偏差放大 ${m} 倍，便于看清细微走线差`}
+                >
+                  {m}×
+                </button>
+              ))}
+            </div>
+
+            <label className="coach-inline-ctl" title="按实际赛道宽度微调底图">
+              <span>路宽</span>
+              <select
+                aria-label="赛道宽度"
+                value={trackWidthM}
+                onChange={(e) => setTrackWidthM(+e.target.value)}
               >
-                {m}×
+                {[6, 7, 8, 10].map((w) => (
+                  <option key={w} value={w}>
+                    {w}m
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              className="coach-export-btn"
+              onClick={handleExportVideo}
+              disabled={exporting}
+              title="将本弯实跑走线对比导出为 MP4 视频"
+            >
+              <Download size={13} />
+              {exporting ? `${exportPct}%` : '导出视频'}
+            </button>
+          </div>
+        </div>
+
+        {/* Flex-filling Canvas */}
+        <div ref={wrapRef} className="sim-canvas-wrap">
+          <canvas ref={canvasRef} className="w-full h-full block" />
+        </div>
+
+        {/* Bottom Playback & Lap Ranking Bar */}
+        <div className="coach-bottom-bar">
+          <div className="coach-sim-controls">
+            <button
+              className="coach-play-btn"
+              onClick={() => setPlaying((p) => !p)}
+              aria-label={playing ? '暂停走线动画' : '播放走线动画'}
+            >
+              {playing ? <Pause size={13} /> : <Play size={13} />}
+              {playing ? '暂停' : '回放'}
+            </button>
+            <button
+              className="coach-icon-ctl"
+              onClick={() => {
+                setTimeSec(0);
+                setPlaying(true);
+              }}
+              title="从入弯重新播放"
+            >
+              <RotateCcw size={13} />
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={vis.duration}
+              step={0.02}
+              value={Math.min(vis.duration, timeSec)}
+              onChange={(e) => {
+                setPlaying(false);
+                setTimeSec(+e.target.value);
+              }}
+              className="flex-1 accent-amber-400"
+              aria-label="走线回放进度"
+            />
+            <span className="coach-num text-xs text-neutral-400">
+              {timeSec.toFixed(2)}s / {vis.duration.toFixed(2)}s
+            </span>
+            <div className="segmented-tabs">
+              {[0.5, 0.75, 1].map((r) => (
+                <button key={r} aria-pressed={rate === r} onClick={() => setRate(r)}>
+                  {r}×
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {analysis.realLaps.length > 1 && (
+            <div className="coach-lap-strip" aria-label="本弯各圈实测排名">
+              <span className="text-[11px] text-neutral-500 shrink-0">点选对比圈：</span>
+              {analysis.realLaps.map((l) => {
+                const isRef = l.lapNumber === refLine.lapNumber;
+                const isTgt = l.lapNumber === targetLine.lapNumber;
+                return (
+                  <button
+                    key={l.lapNumber}
+                    type="button"
+                    className={
+                      'coach-lap-chip' +
+                      (isRef ? ' is-ref' : '') +
+                      (isTgt ? ' is-target' : '')
+                    }
+                    onClick={() => setLapB(l.lapNumber)}
+                    title={`点击将 L${l.lapNumber} 设为黄线对比圈（弯心最低速 ${l.minSpeedKmh.toFixed(1)} km/h）`}
+                  >
+                    <b>L{l.lapNumber}</b>
+                    <span>{l.durationSec.toFixed(2)}s</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {exportError && <p className="px-3 pb-1 text-xs text-rose-400">{exportError}</p>}
+        </div>
+      </section>
+
+      {/* Right Column: Actionable AI Coaching & Real 3-Phase Diagnostics */}
+      <aside className="coach-advice-rail" aria-label="AI 提速方案与三段走线诊断">
+        {/* Hero Gain Card */}
+        <div className="coach-advice-hero">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-400">
+              <Target size={13} />
+              本弯怎么提升
+            </span>
+            {onExportNote && (
+              <button className="coach-mini-btn" onClick={onExportNote} title="导出本弯训练单">
+                <Download size={12} />
+                训练单
               </button>
+            )}
+          </div>
+          <div className="coach-advice-gains">
+            <div>
+              <small>相对物理极限</small>
+              <strong className="text-emerald-400">
+                -{corner.physicsPotentialSec.toFixed(2)}s
+              </strong>
+            </div>
+            <div>
+              <small>
+                L{targetLine.lapNumber} vs L{refLine.lapNumber}
+              </small>
+              <strong className={lapDeltaSec > 0.02 ? 'text-rose-400' : 'text-emerald-400'}>
+                {lapDeltaSec >= 0 ? '+' : ''}
+                {lapDeltaSec.toFixed(2)}s
+              </strong>
+            </div>
+          </div>
+          <p className="text-xs leading-relaxed text-neutral-300">{diag.summaryAction}</p>
+        </div>
+
+        {/* Real 3-Phase Line & Speed Breakdown */}
+        <div className="coach-advice-block">
+          <div className="coach-block-title">三段实测对比（L{targetLine.lapNumber} vs L{refLine.lapNumber}）</div>
+          <div className="coach-phase-list">
+            <div className="coach-phase-row">
+              <div className="coach-phase-row-top">
+                <span>入弯 Entry</span>
+                <b className={Math.abs(diag.entry.deltaInsideM) >= 0.35 ? 'text-sky-300' : 'text-neutral-200'}>
+                  {Math.abs(diag.entry.deltaInsideM) >= 0.22
+                    ? `${diag.entry.deltaInsideM > 0 ? '偏内' : '偏外'} ${Math.abs(diag.entry.deltaInsideM).toFixed(1)}m`
+                    : '重合'}
+                </b>
+                <em className={diag.entry.speedDiffKmh >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                  {diag.entry.speedDiffKmh >= 0 ? '+' : ''}
+                  {diag.entry.speedDiffKmh.toFixed(1)} km/h
+                </em>
+              </div>
+              <small>
+                入弯速 {diag.entry.targetSpeedKmh.toFixed(1)} vs {diag.entry.refSpeedKmh.toFixed(1)} km/h
+              </small>
+            </div>
+
+            <div className="coach-phase-row">
+              <div className="coach-phase-row-top">
+                <span>弯心 Apex</span>
+                <b className={Math.abs(diag.apex.deltaInsideM) >= 0.35 ? 'text-sky-300' : 'text-neutral-200'}>
+                  {Math.abs(diag.apex.deltaInsideM) >= 0.22
+                    ? `${diag.apex.deltaInsideM > 0 ? '偏内' : '偏外'} ${Math.abs(diag.apex.deltaInsideM).toFixed(1)}m`
+                    : '重合'}
+                </b>
+                <em className={diag.apex.speedDiffKmh >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                  {diag.apex.speedDiffKmh >= 0 ? '+' : ''}
+                  {diag.apex.speedDiffKmh.toFixed(1)} km/h
+                </em>
+              </div>
+              <small>
+                弯弧半径 {diag.apex.targetRadiusM.toFixed(1)}m vs {diag.apex.refRadiusM.toFixed(1)}m · 最低速{' '}
+                {diag.apex.targetSpeedKmh.toFixed(1)}
+              </small>
+            </div>
+
+            <div className="coach-phase-row">
+              <div className="coach-phase-row-top">
+                <span>出弯 Exit</span>
+                <b className={Math.abs(diag.exit.deltaInsideM) >= 0.35 ? 'text-sky-300' : 'text-neutral-200'}>
+                  {Math.abs(diag.exit.deltaInsideM) >= 0.22
+                    ? `${diag.exit.deltaInsideM > 0 ? '偏内' : '偏外'} ${Math.abs(diag.exit.deltaInsideM).toFixed(1)}m`
+                    : '重合'}
+                </b>
+                <em className={diag.exit.speedDiffKmh >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                  {diag.exit.speedDiffKmh >= 0 ? '+' : ''}
+                  {diag.exit.speedDiffKmh.toFixed(1)} km/h
+                </em>
+              </div>
+              <small>
+                出弯速 {diag.exit.targetSpeedKmh.toFixed(1)} vs {diag.exit.refSpeedKmh.toFixed(1)} km/h
+              </small>
+            </div>
+          </div>
+        </div>
+
+        {/* Actionable AI Coaching Steps */}
+        <div className="coach-advice-block coach-actions-scroll">
+          <div className="coach-block-title">
+            <Flame size={13} className="text-amber-400" />
+            下节直接这样改
+          </div>
+          <div className="space-y-2">
+            {actions.map((act, idx) => (
+              <div key={act.tag} className="coach-action-item">
+                <div className="coach-action-head">
+                  <span>0{idx + 1} · {act.tag}</span>
+                </div>
+                <h4>{act.title}</h4>
+                <p>{act.detail}</p>
+              </div>
             ))}
           </div>
-
-          <label className="coach-inline-ctl" title="按实际赛道宽度微调模拟走廊">
-            <span>路宽</span>
-            <select
-              aria-label="赛道宽度"
-              value={trackWidthM}
-              onChange={(e) => setTrackWidthM(+e.target.value)}
-            >
-              {[6, 8, 10, 12].map((w) => (
-                <option key={w} value={w}>
-                  {w}m
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <button
-            className="coach-export-btn"
-            onClick={handleExportVideo}
-            disabled={exporting}
-            title="将本弯走线对比导出为 720p MP4 视频"
-          >
-            <Download size={13} />
-            {exporting ? `导出 ${exportPct}%` : '导出视频'}
-          </button>
         </div>
-      </div>
-
-      {/* Main Canvas Stage */}
-      <div className="sim-canvas-wrap">
-        <canvas ref={canvasRef} className="w-full block" />
-      </div>
-
-      {/* Playback Controls */}
-      <div className="coach-sim-controls">
-        <button
-          className="coach-play-btn"
-          onClick={() => setPlaying((p) => !p)}
-          aria-label={playing ? '暂停走线动画' : '播放走线动画'}
-        >
-          {playing ? <Pause size={14} /> : <Play size={14} />}
-          {playing ? '暂停' : '回放'}
-        </button>
-        <button
-          className="coach-icon-ctl"
-          onClick={() => {
-            setTimeSec(0);
-            setPlaying(true);
-          }}
-          title="从入弯重新播放"
-        >
-          <RotateCcw size={13} />
-        </button>
-        <input
-          type="range"
-          min={0}
-          max={vis.duration}
-          step={0.02}
-          value={Math.min(vis.duration, timeSec)}
-          onChange={(e) => {
-            setPlaying(false);
-            setTimeSec(+e.target.value);
-          }}
-          className="flex-1 accent-amber-400"
-          aria-label="走线回放进度"
-        />
-        <span className="coach-num text-xs text-neutral-400">
-          {timeSec.toFixed(2)}s / {vis.duration.toFixed(2)}s
-        </span>
-        <div className="segmented-tabs">
-          {[0.5, 0.75, 1].map((r) => (
-            <button key={r} aria-pressed={rate === r} onClick={() => setRate(r)}>
-              {r}×
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Substantive 3-Phase Line Diagnostics (Entry / Apex / Exit) */}
-      <div className="coach-phase-grid" aria-label="入弯弯心出弯实测走线差">
-        <div className="coach-phase-card">
-          <div className="coach-phase-head">
-            <span>{diag.entry.label}</span>
-            <strong className={Math.abs(diag.entry.deltaInsideM) >= 0.35 ? 'text-sky-300' : 'text-neutral-300'}>
-              {Math.abs(diag.entry.deltaInsideM) >= 0.22
-                ? `${diag.entry.deltaInsideM > 0 ? '偏内' : '偏外'} ${Math.abs(diag.entry.deltaInsideM).toFixed(1)} m`
-                : '基本重合'}
-            </strong>
-          </div>
-          <p className="coach-phase-verdict">{diag.entry.verdict}</p>
-          <div className="coach-phase-meta">
-            <span>
-              入弯速 {diag.entry.targetSpeedKmh.toFixed(1)} vs {diag.entry.refSpeedKmh.toFixed(1)} km/h
-            </span>
-            <b className={diag.entry.speedDiffKmh >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-              {diag.entry.speedDiffKmh >= 0 ? '+' : ''}
-              {diag.entry.speedDiffKmh.toFixed(1)}
-            </b>
-          </div>
-        </div>
-
-        <div className="coach-phase-card">
-          <div className="coach-phase-head">
-            <span>{diag.apex.label}</span>
-            <strong className={Math.abs(diag.apex.deltaInsideM) >= 0.35 ? 'text-sky-300' : 'text-neutral-300'}>
-              {Math.abs(diag.apex.deltaInsideM) >= 0.22
-                ? `${diag.apex.deltaInsideM > 0 ? '偏内' : '偏外'} ${Math.abs(diag.apex.deltaInsideM).toFixed(1)} m`
-                : '基本重合'}
-            </strong>
-          </div>
-          <p className="coach-phase-verdict">{diag.apex.verdict}</p>
-          <div className="coach-phase-meta">
-            <span>
-              实测弯弧半径 {diag.apex.targetRadiusM.toFixed(1)}m vs {diag.apex.refRadiusM.toFixed(1)}m
-            </span>
-            <b className={diag.apex.speedDiffKmh >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-              最低速 {diag.apex.speedDiffKmh >= 0 ? '+' : ''}
-              {diag.apex.speedDiffKmh.toFixed(1)}
-            </b>
-          </div>
-        </div>
-
-        <div className="coach-phase-card">
-          <div className="coach-phase-head">
-            <span>{diag.exit.label}</span>
-            <strong className={Math.abs(diag.exit.deltaInsideM) >= 0.35 ? 'text-sky-300' : 'text-neutral-300'}>
-              {Math.abs(diag.exit.deltaInsideM) >= 0.22
-                ? `${diag.exit.deltaInsideM > 0 ? '偏内' : '偏外'} ${Math.abs(diag.exit.deltaInsideM).toFixed(1)} m`
-                : '基本重合'}
-            </strong>
-          </div>
-          <p className="coach-phase-verdict">{diag.exit.verdict}</p>
-          <div className="coach-phase-meta">
-            <span>
-              出弯速 {diag.exit.targetSpeedKmh.toFixed(1)} vs {diag.exit.refSpeedKmh.toFixed(1)} km/h
-            </span>
-            <b className={diag.exit.speedDiffKmh >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-              {diag.exit.speedDiffKmh >= 0 ? '+' : ''}
-              {diag.exit.speedDiffKmh.toFixed(1)}
-            </b>
-          </div>
-        </div>
-      </div>
-
-      {/* Real Lap Pace Strip & Concise Factual Summary */}
-      <div className="coach-conclusion">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm font-medium text-white">{diag.summaryAction}</p>
-          <span
-            className={
-              'coach-num text-xs ' +
-              (timeDeltaSec > 0.02
-                ? 'text-rose-400'
-                : timeDeltaSec < -0.02
-                  ? 'text-emerald-400'
-                  : 'text-neutral-400')
-            }
-          >
-            本弯耗时差 {timeDeltaSec >= 0 ? '+' : ''}
-            {timeDeltaSec.toFixed(3)}s
-          </span>
-        </div>
-
-        {analysis.realLaps.length > 1 && (
-          <div className="coach-lap-strip" aria-label="本弯各圈实测排名">
-            <span className="text-xs text-neutral-500">本弯实测排序（点选对比）：</span>
-            {analysis.realLaps.map((l) => {
-              const isRef = mode === 'multi' && l.lapNumber === refLine.lapNumber;
-              const isTgt = l.lapNumber === targetLine.lapNumber;
-              return (
-                <button
-                  key={l.lapNumber}
-                  type="button"
-                  className={
-                    'coach-lap-chip' +
-                    (isRef ? ' is-ref' : '') +
-                    (isTgt ? ' is-target' : '')
-                  }
-                  onClick={() => setLapB(l.lapNumber)}
-                  title={`点击将 L${l.lapNumber} 设为黄线对比圈（弯心半径 ${l.apexRadiusM.toFixed(1)}m，最低速 ${l.minSpeedKmh.toFixed(1)} km/h）`}
-                >
-                  <b>L{l.lapNumber}</b>
-                  <span>{l.durationSec.toFixed(2)}s</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {exportError && <p className="text-xs text-rose-400">{exportError}</p>}
-    </section>
+      </aside>
+    </>
   );
 }

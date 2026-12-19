@@ -261,6 +261,7 @@ export default function App() {
   };
 
   const inlineDeskSession = activeTab === 'telemetry' && !!analytics && !parseError;
+  const hideTopSession = inlineDeskSession || (activeTab === 'coach' && !!analytics && !parseError);
   const sessionBar = (
     <div className={'session-row' + (inlineDeskSession ? ' is-sidebar' : '')}>
       <div className="log-name">
@@ -410,7 +411,7 @@ export default function App() {
         onSubmit={handleUnifiedUpload}
       />
       <main className="workspace">
-        {activeTab !== 'history' && !inlineDeskSession && sessionBar}
+        {activeTab !== 'history' && !hideTopSession && sessionBar}
         {activeTab === 'history' ? (
           <History
             unavailable={library.unavailable}
@@ -477,7 +478,7 @@ export default function App() {
         )}
         {activeTab !== 'history' && analytics && (
           <>
-            {activeTab !== 'telemetry' && (
+            {activeTab !== 'telemetry' && activeTab !== 'coach' && (
               <Overview
                 s={analytics}
                 onFocusCorner={(id) => {
