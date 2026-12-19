@@ -85,6 +85,7 @@ export function solvePhysicsLimitLap(params: {
     tractionEllipseExp: 1.85,
     brakeJerkLimitGps: 3.8,
     accelJerkLimitGps: 2.8,
+    lateralJerkLimitGps: 5.5,
     effectivePowerWPerKg: 36,
     rollingDragMs2: 0.18,
     aeroDragCoeff: 0.0016,
@@ -95,13 +96,26 @@ export function solvePhysicsLimitLap(params: {
     brakeSource: '0.35s 稳态 P93',
   };
 
-  // Preserve true hairpin apex curvature: light 3-point weighted kernel (+-0.5m) instead of wide +-2.5m flattening
+  // Preserve true hairpin apex curvature & signed curvature rate (dKappa/ds) for lateral weight-transfer physics
+  const signedK = new Array<number>(n);
   const absK = new Array<number>(n);
   for (let i = 0; i < n; i++) {
-    const prev = Math.abs(alignedPoints[(i - 1 + n) % n].trackCurvature);
-    const cur = Math.abs(alignedPoints[i].trackCurvature);
-    const next = Math.abs(alignedPoints[(i + 1) % n].trackCurvature);
-    absK[i] = 0.25 * prev + 0.5 * cur + 0.25 * next;
+    const prev = alignedPoints[(i - 1 + n) % n].trackCurvature;
+    const cur = alignedPoints[i].trackCurvature;
+    const next = alignedPoints[(i + 1) % n].trackCurvature;
+    signedK[i] = 0.25 * prev + 0.5 * cur + 0.25 * next;
+    absK[i] = Math.abs(signedK[i]);
+  }
+  // Lateral weight-transfer curvature derivative |dk/ds| over +-2m physical span
+  const dKds = new Array<number>(n).fill(0);
+  const stepSpan = 4;
+  for (let i = 0; i < n; i++) {
+    const a = (i - stepSpan + n) % n;
+    const b = (i + stepSpan) % n;
+    const dsSpan = Math.max(1.0, Math.abs(alignedPoints[b].pbDistance - alignedPoints[a].pbDistance));
+    if (dsSpan < 15) {
+      dKds[i] = Math.abs(signedK[b] - signedK[a]) / dsSpan;
+    }
   }
 
   const vTopMs = Math.max(
@@ -109,22 +123,26 @@ export function solvePhysicsLimitLap(params: {
     ...alignedPoints.map((p) => p.trackSpeedKmh / 3.6),
   );
 
-  // Speed-dependent lateral grip ceiling (2 fixed-point steps so ay_max(v) matches v)
+  // Speed-dependent lateral grip ceiling + lateral weight-transfer (yaw/roll transition) speed cap
   const vCapMs = new Array<number>(n);
   for (let i = 0; i < n; i++) {
     const k = absK[i];
-    if (k < 0.0035) {
-      vCapMs[i] = vTopMs;
-    } else {
+    let vLat = vTopMs;
+    if (k >= 0.0035) {
       let vEst = Math.min(vTopMs, Math.sqrt((model.steadyLatGripG * G_ACCEL) / k));
       for (let it = 0; it < 2; it++) {
         const gLat = lateralGripAtSpeed(model, vEst * 3.6);
         vEst = Math.min(vTopMs, Math.max(4.5, Math.sqrt((gLat * G_ACCEL) / k)));
       }
-      // Never cap below what the driver genuinely sustained in PB at this exact spot (avoids negative potential)
-      const pbObservedV = alignedPoints[i].trackSpeedKmh / 3.6;
-      vCapMs[i] = Math.min(vTopMs, Math.max(vEst, pbObservedV));
+      vLat = vEst;
     }
+    // Lateral weight-transfer cap: |d(ay)/dt| ≈ v^3 * |dk/ds| <= lateralJerkLimitGps * g
+    const vTransfer =
+      dKds[i] > 0.002
+        ? Math.cbrt((model.lateralJerkLimitGps * G_ACCEL) / dKds[i])
+        : vTopMs;
+    const pbObservedV = alignedPoints[i].trackSpeedKmh / 3.6;
+    vCapMs[i] = Math.min(vTopMs, Math.max(Math.min(vLat, vTransfer), pbObservedV));
   }
 
   // Cyclic 2-pass Forward-Backward solver with strict Friction Ellipse + Jerk limits

@@ -15,6 +15,7 @@ import {
 } from '../src/telemetry/cornerLineModel';
 import { lonLatToTile, tileToLonLat, wgs84ToGcj02 } from '../src/telemetry/satelliteTiles';
 import { detectWallsFromImageBuffer } from '../src/telemetry/satelliteWallDetector';
+import { solveFullLapOptimalLine } from '../src/telemetry/fullLapLineSolver';
 import { run, sample } from './helpers';
 
 const s = run(),
@@ -320,5 +321,33 @@ describe('leave-one-out learning and retest isolation', () => {
     const adapted = buildCornerLineAnalysis(s, corner, 8, detected!.walls)!;
     expect(adapted.hasCustomWalls).toBe(true);
     expect(adapted.trackWidthM).toBeLessThan(6.0);
+  });
+  it('solves a continuous closed-loop full-lap racing line with lateral weight-transfer smoothness', () => {
+    const full = solveFullLapOptimalLine(s, {}, 7);
+    expect(full).not.toBeNull();
+    const fl = full!;
+    expect(fl.points.length).toBe(s.alignedPoints.length);
+    // Closed-loop continuity: start and end lateral offsets & positions must connect seamlessly
+    const first = fl.points[0];
+    const last = fl.points[fl.points.length - 1];
+    expect(Math.abs(first.offsetM - last.offsetM)).toBeLessThan(0.5);
+    expect(Math.hypot(first.x - last.x, first.y - last.y)).toBeLessThan(3.0);
+    // Realistic lap time relative to PB
+    const pbTime = s.laps.find((l) => l.lapNumber === s.bestLapNumber)!.lapTime;
+    expect(fl.lapTimeSec).toBeGreaterThan(pbTime * 0.75);
+    expect(fl.lapTimeSec).toBeLessThan(pbTime * 1.15);
+    // Every point stays within corridor and reports valid weight-transfer %
+    for (let i = 0; i < fl.points.length; i++) {
+      expect(fl.points[i].offsetM).toBeGreaterThanOrEqual(fl.rightEdgeOff[i] - 0.1);
+      expect(fl.points[i].offsetM).toBeLessThanOrEqual(fl.leftEdgeOff[i] + 0.1);
+      expect(fl.points[i].weightTransferPct).toBeGreaterThanOrEqual(0);
+      expect(fl.points[i].weightTransferPct).toBeLessThanOrEqual(100);
+    }
+    // Slicing linked consecutive corners from fullLapLine produces continuous coordinates
+    if (s.corners.length >= 2) {
+      const linked = buildCornerLineAnalysis(s, s.corners[0], 7, null, fl, s.corners[1])!;
+      expect(linked.aiLine.points.length).toBeGreaterThan(10);
+      expect(linked.aiLine.durationSec).toBeGreaterThan(1);
+    }
   });
 });

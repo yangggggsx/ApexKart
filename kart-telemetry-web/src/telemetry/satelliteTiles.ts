@@ -152,6 +152,19 @@ export function saveCornerWalls(
   }
 }
 
+export function loadAllCornerWalls(
+  originLat: number,
+  originLon: number,
+  cornerIds: string[],
+): Record<string, CustomCornerWalls> {
+  const out: Record<string, CustomCornerWalls> = {};
+  for (const id of cornerIds) {
+    const w = loadCornerWalls(originLat, originLon, id);
+    if (w) out[id] = w;
+  }
+  return out;
+}
+
 type TileEntry = {
   img: HTMLImageElement | null;
   status: 'loading' | 'ready' | 'error';

@@ -2595,6 +2595,9 @@ footer {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.coach-friction-strip.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .coach-friction-strip > div {
   background: #121215;
   padding: 6px 8px;

@@ -29,6 +29,7 @@ import {
 } from '../telemetry/cornerLineModel';
 import {
   drawSatelliteLayer,
+  loadAllCornerWalls,
   loadCornerWalls,
   loadSatelliteOffset,
   saveCornerWalls,
@@ -38,6 +39,7 @@ import {
   type SatelliteOffset,
   type SatelliteProvider,
 } from '../telemetry/satelliteTiles';
+import { solveFullLapOptimalLine } from '../telemetry/fullLapLineSolver';
 import {
   detectCornerWallsFromSatellite,
   type WallDetectionResult,
@@ -65,6 +67,7 @@ type DisplayPoint = {
   insideM: number;
   latGripUsagePct: number;
   availBrakePct: number;
+  weightTransferPct: number;
   t: number;
 };
 
@@ -131,6 +134,7 @@ function interpolateByTime(series: DisplayPoint[], t: number): DisplayPoint {
     insideM: a.insideM + (b.insideM - a.insideM) * u,
     latGripUsagePct: a.latGripUsagePct + (b.latGripUsagePct - a.latGripUsagePct) * u,
     availBrakePct: a.availBrakePct + (b.availBrakePct - a.availBrakePct) * u,
+    weightTransferPct: a.weightTransferPct + (b.weightTransferPct - a.weightTransferPct) * u,
     t,
   };
 }
@@ -178,6 +182,7 @@ function buildVisualGeometry(
         insideM: p.insideM,
         latGripUsagePct: p.latGripUsagePct ?? 0,
         availBrakePct: p.availBrakePct ?? 100,
+        weightTransferPct: p.weightTransferPct ?? 0,
         t: p.t,
       };
     });
@@ -655,7 +660,7 @@ function renderCornerFrame(
     ctx.fillStyle = '#e4e4e7';
     ctx.fillText(
       refLabel === 'AI 赛车线'
-        ? `侧向抓地 ${Math.round(rNow.latGripUsagePct)}% · 剩余可用刹车 ${Math.round(rNow.availBrakePct)}% · 建议刹车 ${Math.round(rNow.brake)}%`
+        ? `侧向抓地 ${Math.round(rNow.latGripUsagePct)}% · 重心转移 ${Math.round(rNow.weightTransferPct)}% · 剩余刹车 ${Math.round(rNow.availBrakePct)}%`
         : Math.abs(liveGapM) >= 0.2
           ? `横向差 ${liveGapM > 0 ? '偏内' : '偏外'} ${Math.abs(liveGapM).toFixed(1)} m`
           : '当前位置走线贴合',
@@ -785,6 +790,7 @@ function buildActionPlan(
 export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const [mode, setMode] = useState<CompareMode>('ai');
   const [rightTab, setRightTab] = useState<RightTab>('plan');
+  const [linkNext, setLinkNext] = useState<boolean>(false);
   const [satProvider, setSatProvider] = useState<SatelliteProvider>('esri');
   const [satOffset, setSatOffset] = useState<SatelliteOffset>(() =>
     loadSatelliteOffset(session.originLat, session.originLon),
@@ -819,10 +825,21 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     setSatOffset(loadSatelliteOffset(session.originLat, session.originLon));
   }, [session.originLat, session.originLon]);
 
+  const nextCorner = useMemo(() => {
+    const idx = session.corners.findIndex((c) => c.id === corner.id);
+    if (idx < 0 || idx + 1 >= session.corners.length) return null;
+    const nxt = session.corners[idx + 1];
+    // Only offer linking if the next corner is within 110m (e.g. S-bends / T3-T4)
+    return nxt.entryS - corner.exitS <= 110 ? nxt : null;
+  }, [session.corners, corner]);
+
+  const linkedNextCorner = linkNext && !editingWalls ? nextCorner : null;
+
   useEffect(() => {
     setCustomWalls(loadCornerWalls(session.originLat, session.originLon, corner.id));
     setEditingWalls(false);
     setActiveHandle(null);
+    setLinkNext(false);
     lockedViewportRef.current = null;
   }, [session.originLat, session.originLon, corner.id]);
 
@@ -877,12 +894,30 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
       ? 'sat_auto'
       : 'estimated';
 
+  // Build ONE continuous closed-loop full-lap racing line across all corners (with lateral weight transfer)
+  const fullLapLine = useMemo(() => {
+    const allSaved = loadAllCornerWalls(
+      session.originLat,
+      session.originLon,
+      session.corners.map((c) => c.id),
+    );
+    if (effectiveWalls) {
+      allSaved[corner.id] = effectiveWalls;
+    }
+    return solveFullLapOptimalLine(session, allSaved, trackWidthM);
+  }, [session, corner.id, effectiveWalls, trackWidthM]);
+
   const analysis = useMemo(
     () =>
-      effectiveWalls
-        ? buildCornerLineAnalysis(session, corner, trackWidthM, effectiveWalls)
-        : baseAnalysis,
-    [session, corner, trackWidthM, effectiveWalls, baseAnalysis],
+      buildCornerLineAnalysis(
+        session,
+        corner,
+        trackWidthM,
+        effectiveWalls,
+        fullLapLine,
+        linkedNextCorner,
+      ) ?? baseAnalysis,
+    [session, corner, trackWidthM, effectiveWalls, fullLapLine, linkedNextCorner, baseAnalysis],
   );
 
   const [lapA, setLapA] = useState<number | null>(null);
@@ -1290,7 +1325,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="flex items-center gap-1.5 text-sm font-semibold text-white">
               <Sparkles size={14} className="text-amber-400" />
-              AI 走线对比演示 · {corner.name}
+              AI 走线对比演示 · {linkedNextCorner ? `${corner.id}–${linkedNextCorner.id} 连弯` : corner.name}
             </h3>
             <div className="segmented-tabs">
               <button aria-pressed={mode === 'multi'} onClick={() => setMode('multi')}>
@@ -1300,6 +1335,19 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 AI 赛车线
               </button>
             </div>
+            {nextCorner && (
+              <button
+                type="button"
+                className={'coach-inline-ctl' + (linkNext ? ' is-active' : '')}
+                onClick={() => {
+                  if (editingWalls) setEditingWalls(false);
+                  setLinkNext((v) => !v);
+                }}
+                title={`将 ${corner.id} 与紧邻的 ${nextCorner.id} 连在一起查看全圈连续走线与重心转移衔接`}
+              >
+                <span>连看 {corner.id}–{nextCorner.id}</span>
+              </button>
+            )}
             {mode === 'multi' && (
               <label className="coach-inline-ctl">
                 <span className="text-emerald-400">绿</span>
@@ -1610,9 +1658,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
               </div>
               <div className="coach-advice-gains">
                 <div>
-                  <small>同线物理极限</small>
+                  <small>全圈连续 AI 圈速</small>
                   <strong className="text-emerald-400">
-                    -{corner.physicsPotentialSec.toFixed(2)}s
+                    {(fullLapLine?.lapTimeSec ?? session.physicsLimitLapTime).toFixed(3)}s
                   </strong>
                 </div>
                 <div>
@@ -1626,14 +1674,19 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 </div>
               </div>
               {mode === 'ai' && liveRefPoint && (
-                <div className="coach-friction-strip">
+                <div className="coach-friction-strip is-three">
                   <div>
-                    <span>侧向抓地占用</span>
+                    <span>侧向抓地</span>
                     <b>{Math.round(liveRefPoint.latGripUsagePct)}%</b>
                     <i style={{ width: `${Math.min(100, liveRefPoint.latGripUsagePct)}%`, background: '#38bdf8' }} />
                   </div>
                   <div>
-                    <span>循迹可用刹车</span>
+                    <span>重心转移</span>
+                    <b>{Math.round(liveRefPoint.weightTransferPct)}%</b>
+                    <i style={{ width: `${Math.min(100, liveRefPoint.weightTransferPct)}%`, background: '#a78bfa' }} />
+                  </div>
+                  <div>
+                    <span>可用刹车</span>
                     <b>{Math.round(liveRefPoint.availBrakePct)}%</b>
                     <i style={{ width: `${Math.min(100, liveRefPoint.availBrakePct)}%`, background: '#f59e0b' }} />
                   </div>
@@ -1762,15 +1815,15 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 </strong>
               </div>
               <div className="vm-card">
-                <small>载荷转移速率 (刹 / 油)</small>
+                <small>纵向载荷转移 (刹 / 油)</small>
                 <strong>
                   {vm.brakeJerkLimitGps.toFixed(1)} / {vm.accelJerkLimitGps.toFixed(1)} g/s
                 </strong>
               </div>
               <div className="vm-card">
-                <small>有效稳态样本量</small>
-                <strong>
-                  弯 {vm.sampleCounts.steadyCornerSamples} · 刹 {vm.sampleCounts.steadyBrakeSamples}
+                <small>横向重心转移上限</small>
+                <strong className="text-violet-300">
+                  {vm.lateralJerkLimitGps.toFixed(1)} g/s
                 </strong>
               </div>
             </div>

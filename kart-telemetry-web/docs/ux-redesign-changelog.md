@@ -42,7 +42,8 @@
 | `v29-ai-satellite-wall-vision` | `0cbf2ea` | **第二十一轮 AI 卫星图自动识图提取真实路面边界**：新增 GPS 种子路面视觉分割引擎，直接读取对齐后的真实卫星航拍像素，沿每个弯道断面自动识别沥青与草地/护栏/红白路肩边界，并实时重算 AI 赛车线；微调「对齐底图」时边界与 AI 赛车线同步实时更新 |
 | `v30-true-min-curvature-solver` | `a49cba5` | **第二十二轮真正的最小曲率（最大弯弧半径）AI 赛车线求解器**：彻底解决 0.5m 密点下急弯出现「V 形死折钩」与虚假 `88m` 半径问题；改用 ~4.5m 控制点上的真实 2D 欧氏曲率能量（`L2 + L4`）黄金分割坐标下降 + Catmull-Rom 三次样条插值，并以本车实测加速包络推算真实物理速度与耗时 |
 | `v31-vehicle-dynamics-engine` | `ad0c007` | **第二十三轮严谨车辆动力学参数辨识 + 摩擦椭圆耦合引擎**：新建 `vehicleDynamics.ts`，从有效圈持续稳态窗口（0.4s 过弯 / 0.35s 制动与加速）辨识低/高速横向抓地、纯直线制动、单调功率-阻力加速曲线、2D G-G 摩擦椭圆指数与载荷转移 Jerk 速率；工作台模拟圈与 AI 赛车线彻底统一使用同一套物理引擎 |
-| `v32-draggable-track-model-ui` | *(最新)* | **第二十四轮 AI 辅助可拖拽赛道边界建模 + 白盒车辆动力学/循迹刹车面板**：支持在卫星图上先由 AI 初建 10 锚点边界、再直接拖拽红/蓝控制点精修护栏（点线插点、双击删点、拖动时 AI 线实时重算并永久保存）；右侧新增白盒「车辆动力学模型」档案卡与实时「循迹刹车分配」条 |
+| `v32-draggable-track-model-ui` | `8896e54` | **第二十四轮 AI 辅助可拖拽赛道边界建模 + 白盒车辆动力学/循迹刹车面板**：支持在卫星图上先由 AI 初建 10 锚点边界、再直接拖拽红/蓝控制点精修护栏（点线插点、双击删点、拖动时 AI 线实时重算并永久保存）；右侧新增白盒「车辆动力学模型」档案卡与实时「循迹刹车分配」条 |
+| `v33-full-lap-weight-transfer` | *(最新)* | **第二十五轮全圈闭环连续 AI 赛车线 + 横向重心转移动力学 + 连弯衔接视角**：彻底淘汰孤立单弯切片优化；新建 `fullLapLineSolver.ts` 在整条 360° 闭环赛道上联合优化最小曲率（`L2+L4`）与**曲率变化率 `(dκ/ds)²`（横向重心转移平顺度）**，叠加全部已保存弯道真实边界并施加**横向重心转移速率上限（`lateralJerkLimitGps`）**；新增「连看下弯（如 T3–T4）」按钮与实时重心转移/全圈连续 AI 圈速显示 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 
@@ -321,12 +322,20 @@ git reset --hard v3-video-studio-calibration
 - **三、白盒车辆动力学档案卡（`v32`）**：
   - 在 AI 教练右侧新增「本弯提速方案 / 车辆动力学模型」双标签，所有辨识出的物理参数与直道单调加速曲线柱状图全部透明展示，方便车手逐项核验。
 
+### 25. 第二十五轮全圈闭环连续 AI 赛车线 + 横向重心转移耦合（`v33`）
+- **新增 / 修改文件**：`src/telemetry/fullLapLineSolver.ts`、`src/telemetry/vehicleDynamics.ts`、`src/telemetry/physicsLimitSolver.ts`、`src/telemetry/satelliteTiles.ts`、`src/telemetry/cornerLineModel.ts`、`src/components/CoachLineSimulator.tsx`、`src/workstation.css`、`tests/personalCoach.test.ts`
+- **全圈 360° 闭环联合优化**：不再孤立切割单弯求解，而是合并全赛道所有已保存的真实弯道边界，在整圈周期闭环上联合最小化 **曲率能量（$\kappa^2 + 16\kappa^4$）+ 横向重心转移平滑项（$(d\kappa/ds)^2$）**；像 **T3 → T4** 这种连续 S 弯/复合弯会自动权衡前弯出弯位置来照顾后弯入弯与重心转换，整圈首尾无缝衔接。
+- **横向重心转移动力学约束（Lateral Weight Transfer）**：
+  - 从有效圈实测 `|d(latG)/dt|` 反算这台车的真实横向重心转移上限 `lateralJerkLimitGps`（并在「车辆动力学模型」白盒展示）。
+  - 在全圈周期 QSS 求解器中施加横向重心转移车速约束 $v_{\text{transfer}} = \sqrt[3]{j_{y,\max}\cdot g / |d\kappa/ds|}$ 及过渡期抓地衰减，真实反映 S 弯左右反打方向时车身载荷转移的物理极限。
+- **「连看下弯（如 T3–T4）」视角 + 实时重心转移监控**：在 AI 教练工具栏新增连弯切换按钮，一键把相邻两弯合在同一张卫星图上查看连续走线衔接，并在右侧同步展示 **全圈连续 AI 圈速** 及实时的 **侧向抓地 % / 重心转移 % / 可用刹车 %** 三联条。
+
 ---
 
 ## 四、验证结果与环境说明
 
 - **TypeScript 严格类型检查**（`tsc -p tsconfig.test.json`）：**通过（0 错误）**
-- **核心单元测试（Vitest）**：`analysis`、`distanceVideo`、`export`、`history`、`imports`、`personalCoach`、`phase2` 共 **7 个测试文件 / 94 条测试用例全部通过**（含车辆动力学单调加速曲线与摩擦椭圆循迹刹车耦合测试）。
+- **核心单元测试（Vitest）**：`analysis`、`distanceVideo`、`export`、`history`、`imports`、`personalCoach`、`phase2` 共 **7 个测试文件 / 95 条测试用例全部通过**（含全圈闭环连续性、连弯衔接与横向重心转移回归测试）。
 - **关于本机 `node_modules` 的 iCloud 提示**：
   - 排查构建耗时时发现项目所在目录位于 macOS `~/Desktop`（已开启 iCloud 桌面同步），其中 `kart-telemetry-web/node_modules/lucide-react` 与 `jsdom` 等大量小文件处于 iCloud `dataless`（仅云端占位）状态，导致离线全量打包（`vite build`）或 `jsdom` 测试读取时会被 macOS 逐个拉取而变慢。
   - **建议**：在访达中右键 `kart-telemetry-web/node_modules` 选择「立即下载 / 始终保留下载」，或在本地终端执行一次 `cd kart-telemetry-web && npm ci && npm run check`，即可恢复秒级全量构建与全部 8 个测试文件快速通过。

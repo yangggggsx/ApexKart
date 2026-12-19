@@ -31,6 +31,8 @@ export interface VehicleDynamicsModel {
   /** Maximum measured longitudinal load-transfer slew rate (g/s) during brake release / throttle pickup */
   brakeJerkLimitGps: number;
   accelJerkLimitGps: number;
+  /** Maximum measured lateral weight-transfer rate |d(latG)/dt| (g/s) in direction changes / S-bends */
+  lateralJerkLimitGps: number;
   /** Identified effective power-to-mass ratio (W/kg) from straight-line full-throttle segments */
   effectivePowerWPerKg: number;
   /** Rolling resistance + aero drag deceleration coefficients: a_drag(v) = c0 + c2 * v^2 (in m/s^2) */
@@ -212,6 +214,7 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
       tractionEllipseExp: 1.85,
       brakeJerkLimitGps: 4.0,
       accelJerkLimitGps: 3.0,
+      lateralJerkLimitGps: 5.5,
       effectivePowerWPerKg: 35,
       rollingDragMs2: 0.18,
       aeroDragCoeff: 0.0018,
@@ -372,22 +375,30 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   const brakeEllipseExp = fitEllipseExponent(brakePairs, 1.75);
   const tractionEllipseExp = fitEllipseExponent(accelPairs, 1.85);
 
-  // 5. Measure real longitudinal load-transfer jerk limits (g/s) during braking & throttle pickup
+  // 5. Measure real longitudinal & lateral load-transfer jerk limits (g/s)
   const brakeJerks: number[] = [];
   const accelJerks: number[] = [];
+  const latJerks: number[] = [];
   for (let i = 1; i < samples.length; i++) {
     const dt = samples[i].time - samples[i - 1].time;
     if (dt < 0.04 || dt > 0.25) continue;
-    const j = Math.abs(susLongG[i] - susLongG[i - 1]) / dt;
-    if (susLongG[i] < -0.15 || susLongG[i - 1] < -0.15) brakeJerks.push(j);
-    else if (susLongG[i] > 0.05 || susLongG[i - 1] > 0.05) accelJerks.push(j);
+    const jLong = Math.abs(susLongG[i] - susLongG[i - 1]) / dt;
+    if (susLongG[i] < -0.15 || susLongG[i - 1] < -0.15) brakeJerks.push(jLong);
+    else if (susLongG[i] > 0.05 || susLongG[i - 1] > 0.05) accelJerks.push(jLong);
+
+    if (samples[i].speedKmh >= 22 && (Math.abs(susLatG[i]) > 0.2 || Math.abs(susLatG[i - 1]) > 0.2)) {
+      latJerks.push(Math.abs(susLatG[i] - susLatG[i - 1]) / dt);
+    }
   }
   brakeJerks.sort((a, b) => a - b);
   accelJerks.sort((a, b) => a - b);
+  latJerks.sort((a, b) => a - b);
   const brakeJerkLimitGps =
     brakeJerks.length >= 10 ? clamp(percentile(brakeJerks, 0.92), 2.0, 6.5) : 3.8;
   const accelJerkLimitGps =
     accelJerks.length >= 10 ? clamp(percentile(accelJerks, 0.92), 1.5, 5.0) : 2.8;
+  const lateralJerkLimitGps =
+    latJerks.length >= 10 ? clamp(percentile(latJerks, 0.94), 3.2, 8.5) : 5.5;
 
   return {
     lowSpeedLatGripG,
@@ -400,6 +411,7 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     tractionEllipseExp,
     brakeJerkLimitGps,
     accelJerkLimitGps,
+    lateralJerkLimitGps,
     effectivePowerWPerKg,
     rollingDragMs2,
     aeroDragCoeff,

@@ -7,6 +7,7 @@ import type {
   SessionAnalytics,
 } from './types';
 import type { CustomCornerWalls } from './satelliteTiles';
+import type { FullLapOptimalLine } from './fullLapLineSolver';
 import {
   availableAccelG,
   availableBrakeG,
@@ -52,6 +53,8 @@ export interface LineSample {
   latGripUsagePct?: number;
   /** Maximum available trail-braking allocation at this lateral load (0..100% of pure brake limit) */
   availBrakePct?: number;
+  /** Lateral weight-transfer load ratio (0..100% of session lateral jerk limit) */
+  weightTransferPct?: number;
   state: DriverState;
   /** Elapsed time from start of corner slice (s) */
   t: number;
@@ -694,11 +697,22 @@ export function buildCornerLineAnalysis(
   corner: CornerSegment,
   requestedTrackWidthM = 8.0,
   customWalls?: CustomCornerWalls | null,
+  fullLapLine?: FullLapOptimalLine | null,
+  linkedNextCorner?: CornerSegment | null,
 ): CornerLineAnalysis | null {
   const maxS = session.alignedPoints.at(-1)?.s ?? 0;
   const startS = Math.max(0, corner.entryS - 24);
-  const endS = Math.min(maxS, corner.exitS + 26);
-  const slice = session.alignedPoints.filter((p) => p.s >= startS && p.s <= endS);
+  const rawEndS =
+    linkedNextCorner && linkedNextCorner.exitS > corner.exitS
+      ? linkedNextCorner.exitS + 24
+      : corner.exitS + 26;
+  const endS = Math.min(maxS, rawEndS);
+  const sliceIndices: number[] = [];
+  for (let idx = 0; idx < session.alignedPoints.length; idx++) {
+    const sVal = session.alignedPoints[idx].s;
+    if (sVal >= startS && sVal <= endS) sliceIndices.push(idx);
+  }
+  const slice = sliceIndices.map((idx) => session.alignedPoints[idx]);
   if (slice.length < 6) return null;
 
   const n = slice.length;
@@ -892,15 +906,60 @@ export function buildCornerLineAnalysis(
   }
 
   const bestReal = realLaps[0];
-  const aiLine = solveGeometricAiLine(
-    spine,
-    insideSign,
-    trackWidthM,
-    entryIdx,
-    exitIdx,
-    session,
-    bestReal,
-  );
+  let aiLine: ProjectedLapLine;
+
+  if (fullLapLine && fullLapLine.points.length === session.alignedPoints.length) {
+    // Slice directly from the continuous closed-loop full-lap optimal line so linked corners (e.g. T3 -> T4)
+    // flow seamlessly with zero boundary disconnection and full lateral weight-transfer physics!
+    const t0 = fullLapLine.points[sliceIndices[0]].t;
+    const slicedPts: LineSample[] = sliceIndices.map((globalIdx, i) => {
+      const fp = fullLapLine.points[globalIdx];
+      const sp = spine[i];
+      const off = (fp.x - sp.x) * sp.nx + (fp.y - sp.y) * sp.ny;
+      return {
+        s: fp.s,
+        x: fp.x,
+        y: fp.y,
+        offsetM: off,
+        insideM: off * insideSign,
+        speedKmh: fp.speedKmh,
+        throttle: fp.throttle,
+        brake: fp.brake,
+        longG: fp.longG,
+        latG: fp.latG,
+        latGripUsagePct: fp.latGripUsagePct,
+        availBrakePct: fp.availBrakePct,
+        weightTransferPct: fp.weightTransferPct,
+        state: fp.state,
+        t: Math.max(0, fp.t - t0),
+      };
+    });
+    for (let i = 1; i < slicedPts.length; i++) {
+      if (slicedPts[i].t <= slicedPts[i - 1].t) slicedPts[i].t = slicedPts[i - 1].t + 0.005;
+    }
+    const cornerPts = slicedPts.slice(entryIdx, exitIdx + 1);
+    aiLine = {
+      lapNumber: -1,
+      durationSec: slicedPts[slicedPts.length - 1].t,
+      minSpeedKmh: Math.min(...cornerPts.map((p) => p.speedKmh)),
+      entrySpeedKmh: slicedPts[entryIdx]?.speedKmh ?? slicedPts[0].speedKmh,
+      exitSpeedKmh: slicedPts[exitIdx]?.speedKmh ?? slicedPts[slicedPts.length - 1].speedKmh,
+      apexRadiusM: computeMinCornerRadius(slicedPts, entryIdx, exitIdx),
+      pace01: 0,
+      rank: 0,
+      points: slicedPts,
+    };
+  } else {
+    aiLine = solveGeometricAiLine(
+      spine,
+      insideSign,
+      trackWidthM,
+      entryIdx,
+      exitIdx,
+      session,
+      bestReal,
+    );
+  }
 
   // Choose sensible defaults: Corner Fastest Real Lap vs Current Target Lap (or slowest if same)
   const defaultFastLapNumber = bestReal.lapNumber;
