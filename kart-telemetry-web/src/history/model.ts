@@ -56,10 +56,7 @@ export async function courseFor(model: TrackModel): Promise<Course> {
   validateTrack(model);
   const { originLat, originLon, gate, centerline, turns, splits } = model;
   const id = await hash(JSON.stringify([originLat, originLon, gate, centerline, turns, splits]));
-  const name =
-    model.name === '本场赛道'
-      ? '赛道 ' + Math.round(centerline.at(-1)!.s) + ' m · ' + id.slice(0, 5)
-      : model.name;
+  const name = model.name === '本场赛道' ? '未命名赛道' : model.name;
   return { id, model: { ...model, name } };
 }
 

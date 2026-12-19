@@ -111,3 +111,9 @@ export const edit = (id: string, day: string, note: string, name: string) =>
     await read(entries.put({ ...row, day, note }));
     await read(courses.put({ ...course, model: { ...course.model, name } }));
   });
+export const renameCourse = (trackId: string, name: string) =>
+  transact('readwrite', async (_entries, courses) => {
+    const course: Course | undefined = await read(courses.get(trackId));
+    if (!course) return;
+    await read(courses.put({ ...course, model: { ...course.model, name } }));
+  });

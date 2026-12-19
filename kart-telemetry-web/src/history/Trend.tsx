@@ -99,18 +99,11 @@ export function Trend({
       </div>
       <div className="flex justify-between text-xs text-slate-400">
         <span>秒</span>
-        <div className="flex flex-1 justify-between ml-10">
+        <div className="ml-10 flex flex-1 justify-between">
           <span>{rows[0].day}</span>
           {rows.length > 1 && <span>{rows.at(-1)!.day}</span>}
         </div>
       </div>
-      <p>
-        {rows.length === 1
-          ? '再导入一场同赛道日志即可查看变化。'
-          : '按训练场次等距排列，点选图中一场可切换 B。'}{' '}
-        {selected.day} · 最快 {seconds(points[rows.indexOf(selected)].best)} · 中位数{' '}
-        {seconds(points[rows.indexOf(selected)].median)}
-      </p>
     </div>
   );
 }
