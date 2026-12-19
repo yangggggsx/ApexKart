@@ -11,6 +11,8 @@ import {
 import type { CornerSegment, SessionAnalytics } from '../telemetry/types';
 import { usePlotSize } from './usePlotSize';
 
+type CompareMode = 'multi' | 'ai';
+
 type Props = {
   session: SessionAnalytics;
   corner: CornerSegment;
@@ -509,15 +511,17 @@ function buildActionPlan(
   diag: CornerPhaseDiagnostics,
   refLap: ProjectedLapLine,
   targetLap: ProjectedLapLine,
+  isAiMode: boolean,
 ): { tag: string; title: string; detail: string }[] {
   const actions: { tag: string; title: string; detail: string }[] = [];
+  const refName = isAiMode ? 'AI 赛车线' : `L${refLap.lapNumber}`;
 
   // 1. Line adjustment action
   if (diag.entry.deltaInsideM >= 0.35) {
     actions.push({
       tag: '入弯走线',
       title: `入弯先向外多借 ${diag.entry.deltaInsideM.toFixed(1)} m`,
-      detail: `对比 L${refLap.lapNumber}，本圈入弯偏早向内收，先把车身摆到外侧再切入可把弯弧拉圆。`,
+      detail: `对比 ${refName}，本圈入弯偏早向内收，先把车身摆到外侧再切入可把弯弧拉圆。`,
     });
   } else if (diag.apex.deltaInsideM <= -0.35) {
     actions.push({
@@ -540,7 +544,7 @@ function buildActionPlan(
   } else {
     actions.push({
       tag: '走线稳定',
-      title: `走线与 L${refLap.lapNumber} 基本一致（最大差 ${diag.maxSepM.toFixed(1)}m）`,
+      title: `走线与 ${refName} 基本一致（最大差 ${diag.maxSepM.toFixed(1)}m）`,
       detail: '路线方向已经很稳，本弯提速重点放在弯心带速与出弯开油节奏。',
     });
   }
@@ -558,7 +562,9 @@ function buildActionPlan(
     actions.push({
       tag: '弯心带速',
       title: `弯心多带 +${minGap.toFixed(1)} km/h（目标 ${refLap.minSpeedKmh.toFixed(1)}）`,
-      detail: `L${refLap.lapNumber} 在同一弯已验证能跑出 ${refLap.minSpeedKmh.toFixed(1)} km/h，减少入弯过度减速即可追回。`,
+      detail: isAiMode
+        ? `更大转弯半径（${diag.apex.refRadiusM.toFixed(1)}m）配合当前抓地上限，弯心可多带速通过。`
+        : `${refName} 在同一弯已验证能跑出 ${refLap.minSpeedKmh.toFixed(1)} km/h，减少入弯过度减速即可追回。`,
     });
   } else if (idealMinGap >= 2.0) {
     actions.push({
@@ -575,7 +581,10 @@ function buildActionPlan(
   }
 
   // 3. Exit target action
-  const exitGap = Math.max(refLap.exitSpeedKmh - targetLap.exitSpeedKmh, corner.idealExitSpeedKmh - targetLap.exitSpeedKmh);
+  const exitGap = Math.max(
+    refLap.exitSpeedKmh - targetLap.exitSpeedKmh,
+    corner.idealExitSpeedKmh - targetLap.exitSpeedKmh,
+  );
   const exitGoal = Math.max(refLap.exitSpeedKmh, corner.idealExitSpeedKmh);
   actions.push({
     tag: '出弯目标',
@@ -593,6 +602,7 @@ function buildActionPlan(
 }
 
 export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
+  const [mode, setMode] = useState<CompareMode>('multi');
   const [trackWidthM, setTrackWidthM] = useState<number>(7);
   const [lateralMag, setLateralMag] = useState<number>(1);
   const [showAllLaps, setShowAllLaps] = useState<boolean>(true);
@@ -630,8 +640,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
 
   const refLine = useMemo(() => {
     if (!analysis) return null;
+    if (mode === 'ai') return analysis.aiLine;
     return analysis.realLaps.find((l) => l.lapNumber === lapA) ?? analysis.realLaps[0] ?? null;
-  }, [analysis, lapA]);
+  }, [analysis, mode, lapA]);
 
   const targetLine = useMemo(() => {
     if (!analysis) return null;
@@ -650,17 +661,20 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
 
   const diag = useMemo(() => {
     if (!analysis || !refLine || !targetLine) return null;
-    return diagnoseLineComparison(analysis, refLine, targetLine, false);
-  }, [analysis, refLine, targetLine]);
+    return diagnoseLineComparison(analysis, refLine, targetLine, mode === 'ai');
+  }, [analysis, refLine, targetLine, mode]);
 
   const actions = useMemo(() => {
     if (!diag || !refLine || !targetLine) return [];
-    return buildActionPlan(corner, diag, refLine, targetLine);
-  }, [corner, diag, refLine, targetLine]);
+    return buildActionPlan(corner, diag, refLine, targetLine, mode === 'ai');
+  }, [corner, diag, refLine, targetLine, mode]);
 
-  const refLabel = refLine
-    ? `L${refLine.lapNumber}${refLine.rank === 1 ? ' 最快' : ''}`
-    : '标杆圈';
+  const refLabel =
+    mode === 'ai'
+      ? 'AI 赛车线'
+      : refLine
+        ? `L${refLine.lapNumber}${refLine.rank === 1 ? ' 最快' : ''}`
+        : '标杆圈';
   const targetLabel = targetLine ? `L${targetLine.lapNumber}` : '对比圈';
 
   // Playback loop (guarded for headless test environment)
@@ -798,22 +812,32 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
               <Sparkles size={14} className="text-amber-400" />
               AI 走线对比演示 · {corner.name}
             </h3>
+            <div className="segmented-tabs">
+              <button aria-pressed={mode === 'multi'} onClick={() => setMode('multi')}>
+                多圈实跑
+              </button>
+              <button aria-pressed={mode === 'ai'} onClick={() => setMode('ai')}>
+                AI 赛车线
+              </button>
+            </div>
+            {mode === 'multi' && (
+              <label className="coach-inline-ctl">
+                <span className="text-emerald-400">绿线</span>
+                <select
+                  aria-label="选择标杆实跑圈"
+                  value={refLine.lapNumber}
+                  onChange={(e) => setLapA(+e.target.value)}
+                >
+                  {analysis.realLaps.map((l) => (
+                    <option key={l.lapNumber} value={l.lapNumber}>
+                      L{l.lapNumber} · {l.durationSec.toFixed(2)}s{l.rank === 1 ? ' 最快' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="coach-inline-ctl">
-              <span className="text-emerald-400">绿线</span>
-              <select
-                aria-label="选择标杆实跑圈"
-                value={refLine.lapNumber}
-                onChange={(e) => setLapA(+e.target.value)}
-              >
-                {analysis.realLaps.map((l) => (
-                  <option key={l.lapNumber} value={l.lapNumber}>
-                    L{l.lapNumber} · {l.durationSec.toFixed(2)}s{l.rank === 1 ? ' 最快' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="coach-inline-ctl">
-              <span className="text-amber-400">黄线</span>
+              <span className="text-amber-400">{mode === 'ai' ? '你的圈' : '黄线'}</span>
               <select
                 aria-label="选择对比实跑圈"
                 value={targetLine.lapNumber}
@@ -934,7 +958,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
             <div className="coach-lap-strip" aria-label="本弯各圈实测排名">
               <span className="text-[11px] text-neutral-500 shrink-0">点选对比圈：</span>
               {analysis.realLaps.map((l) => {
-                const isRef = l.lapNumber === refLine.lapNumber;
+                const isRef = mode === 'multi' && l.lapNumber === refLine.lapNumber;
                 const isTgt = l.lapNumber === targetLine.lapNumber;
                 return (
                   <button
@@ -984,7 +1008,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
             </div>
             <div>
               <small>
-                L{targetLine.lapNumber} vs L{refLine.lapNumber}
+                L{targetLine.lapNumber} vs {mode === 'ai' ? 'AI 线' : `L${refLine.lapNumber}`}
               </small>
               <strong className={lapDeltaSec > 0.02 ? 'text-rose-400' : 'text-emerald-400'}>
                 {lapDeltaSec >= 0 ? '+' : ''}
@@ -997,7 +1021,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
 
         {/* Real 3-Phase Line & Speed Breakdown */}
         <div className="coach-advice-block">
-          <div className="coach-block-title">三段实测对比（L{targetLine.lapNumber} vs L{refLine.lapNumber}）</div>
+          <div className="coach-block-title">
+            三段实测对比（L{targetLine.lapNumber} vs {mode === 'ai' ? 'AI 赛车线' : `L${refLine.lapNumber}`}）
+          </div>
           <div className="coach-phase-list">
             <div className="coach-phase-row">
               <div className="coach-phase-row-top">

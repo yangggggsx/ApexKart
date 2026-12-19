@@ -207,14 +207,17 @@ describe('leave-one-out learning and retest isolation', () => {
         expect(off).toBeLessThanOrEqual(sp.leftEdgeOff + 0.1);
       }
     }
-    // True geometric AI line must hug inside at apex more than at entry/exit (outside-inside-outside)
+    // True geometric AI line must sweep outside (entry) -> inside kerb (apex) -> outside (exit)
     const aiPts = a.aiLine.points;
     const entryInside = aiPts[0].insideM - a.spine[0].corridorCenterOff * a.insideSign;
     const apexInside = aiPts[a.apexIdx].insideM - a.spine[a.apexIdx].corridorCenterOff * a.insideSign;
     const exitInside =
       aiPts[aiPts.length - 1].insideM - a.spine[a.spine.length - 1].corridorCenterOff * a.insideSign;
-    expect(apexInside).toBeGreaterThan(entryInside + 0.5);
-    expect(apexInside).toBeGreaterThan(exitInside + 0.5);
+    expect(entryInside).toBeLessThan(0);
+    expect(apexInside).toBeGreaterThan(0.5);
+    expect(exitInside).toBeLessThan(0);
+    expect(apexInside).toBeGreaterThan(entryInside + 1.0);
+    expect(apexInside).toBeGreaterThan(exitInside + 1.0);
 
     const diag = diagnoseLineComparison(a, a.aiLine, a.realLaps[a.realLaps.length - 1], true);
     expect(diag.apex.refRadiusM).toBeGreaterThan(3);

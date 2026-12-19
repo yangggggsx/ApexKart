@@ -348,22 +348,43 @@ function solveGeometricAiLine(
     d[i] = spine[i].corridorCenterOff;
   }
 
-  // Anchor entry & exit ends toward the outside of the turn so the elastic solver sweeps outside-inside-outside
-  const outsideEnd = (i: number) => (insideSign > 0 ? lo[i] + 0.25 : hi[i] - 0.25);
-  d[0] = clamp(outsideEnd(0), lo[0], hi[0]);
-  d[n - 1] = clamp(outsideEnd(n - 1), lo[n - 1], hi[n - 1]);
+  // Initialize with a clean outside -> slightly-late inside apex -> outside arc in corridor coordinates
+  // so 2D minimum-curvature relaxation starts in the right basin and never jumps to the outer wall.
+  const entryS = spine[entryIdx].s;
+  const apexS = spine[apexIdx].s;
+  const exitS = spine[exitIdx].s;
+  const cornerLen = Math.max(12, exitS - entryS);
+  const lateApexS = apexS + cornerLen * 0.06;
+  const preSigma = Math.max(8, (lateApexS - (entryS - 10)) * 0.45);
+  const postSigma = Math.max(8, (exitS + 12 - lateApexS) * 0.45);
 
-  for (let iter = 0; iter < 140; iter++) {
-    for (let i = 1; i < n - 1; i++) {
-      const pPrevX = spine[i - 1].x + spine[i - 1].nx * d[i - 1];
-      const pPrevY = spine[i - 1].y + spine[i - 1].ny * d[i - 1];
-      const pNextX = spine[i + 1].x + spine[i + 1].nx * d[i + 1];
-      const pNextY = spine[i + 1].y + spine[i + 1].ny * d[i + 1];
-      const mx = 0.5 * (pPrevX + pNextX);
-      const my = 0.5 * (pPrevY + pNextY);
-      const dTarget = (mx - spine[i].x) * spine[i].nx + (my - spine[i].y) * spine[i].ny;
-      d[i] = clamp(d[i] + 0.55 * (dTarget - d[i]), lo[i], hi[i]);
+  for (let i = 0; i < n; i++) {
+    const outerTarget = insideSign > 0 ? lo[i] + 0.2 : hi[i] - 0.2;
+    const innerTarget = insideSign > 0 ? hi[i] - 0.1 : lo[i] + 0.1;
+    const ds = spine[i].s - lateApexS;
+    const sig = ds <= 0 ? preSigma : postSigma;
+    const wApex = Math.exp(-0.5 * (ds / sig) * (ds / sig));
+    d[i] = clamp(outerTarget + (innerTarget - outerTarget) * wApex, lo[i], hi[i]);
+  }
+
+  // Refine with damped 4th-order minimum-curvature (biharmonic) + light tension relaxation in 2D world space
+  for (let iter = 0; iter < 80; iter++) {
+    const next = d.slice();
+    for (let i = 2; i < n - 2; i++) {
+      const px = (k: number) => spine[k].x + spine[k].nx * d[k];
+      const py = (k: number) => spine[k].y + spine[k].ny * d[k];
+      // 4th-order minimum-curvature target: P_i = (4*(P_{i-1}+P_{i+1}) - (P_{i-2}+P_{i+2})) / 6
+      const bx = (4 * (px(i - 1) + px(i + 1)) - (px(i - 2) + px(i + 2))) / 6;
+      const by = (4 * (py(i - 1) + py(i + 1)) - (py(i - 2) + py(i + 2))) / 6;
+      // Blend 85% minimum-curvature + 15% tension for smooth, kink-free geometry
+      const mx = 0.5 * (px(i - 1) + px(i + 1));
+      const my = 0.5 * (py(i - 1) + py(i + 1));
+      const tx = 0.85 * bx + 0.15 * mx;
+      const ty = 0.85 * by + 0.15 * my;
+      const dTarget = (tx - spine[i].x) * spine[i].nx + (ty - spine[i].y) * spine[i].ny;
+      next[i] = clamp(d[i] + 0.22 * (dTarget - d[i]), lo[i], hi[i]);
     }
+    for (let i = 2; i < n - 2; i++) d[i] = next[i];
   }
 
   const smoothD = smoothArray(d, 2, 2).map((v, i) => clamp(v, lo[i], hi[i]));
