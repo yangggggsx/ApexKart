@@ -21,7 +21,6 @@ import {
 } from '../telemetry/cornerLineModel';
 import {
   drawSatelliteLayer,
-  inChinaBounds,
   loadCornerWalls,
   loadSatelliteOffset,
   saveCornerWalls,
@@ -31,6 +30,10 @@ import {
   type SatelliteOffset,
   type SatelliteProvider,
 } from '../telemetry/satelliteTiles';
+import {
+  detectCornerWallsFromSatellite,
+  type WallDetectionResult,
+} from '../telemetry/satelliteWallDetector';
 import type { CornerSegment, SessionAnalytics } from '../telemetry/types';
 import { usePlotSize } from './usePlotSize';
 
@@ -253,6 +256,7 @@ function renderCornerFrame(
   lateralMag: number,
   satProvider: SatelliteProvider,
   satOffset: SatelliteOffset,
+  wallSource: 'manual' | 'sat_auto' | 'estimated',
   draftWalls: CustomCornerWalls | null,
   wallStep: WallEditStep,
   timeSec: number,
@@ -358,14 +362,14 @@ function renderCornerFrame(
       ctx.lineWidth = 4 * scaleUi;
       ctx.stroke();
     }
-  } else if (analysis.hasCustomWalls && wallStep === 'off') {
-    // Draw user-traced real track walls cleanly on top of satellite photo
+  } else if ((wallSource === 'manual' || wallSource === 'sat_auto') && wallStep === 'off') {
+    // Draw detected/traced real track walls cleanly on top of satellite photo
     ctx.save();
     ctx.setLineDash([6 * scaleUi, 5 * scaleUi]);
     ctx.lineWidth = 2 * scaleUi;
     for (const [edge, color] of [
-      [vis.innerEdge, 'rgba(248, 113, 113, 0.85)'],
-      [vis.outerEdge, 'rgba(226, 232, 240, 0.78)'],
+      [vis.innerEdge, 'rgba(248, 113, 113, 0.88)'],
+      [vis.outerEdge, 'rgba(226, 232, 240, 0.82)'],
     ] as const) {
       ctx.beginPath();
       edge.forEach((p, i) => {
@@ -566,13 +570,16 @@ function renderCornerFrame(
     ctx.font = `600 ${Math.round(11.5 * scaleUi)}px -apple-system, "SF Pro Text", "PingFang SC", sans-serif`;
     ctx.textAlign = 'left';
     ctx.fillStyle = '#d4d4d8';
-    const wallTag = analysis.hasCustomWalls
-      ? '已按卫星真实边界约束'
-      : satVisible
-        ? '已叠加真实卫星图（可点「描边界」锁定护栏）'
-        : satStatus.loading > 0
-          ? '正在加载真实卫星图…'
-          : `实跑分散 ${analysis.realSpreadM.toFixed(1)} m`;
+    const wallTag =
+      wallSource === 'manual'
+        ? `手动真实边界（均宽 ${analysis.trackWidthM.toFixed(1)}m）`
+        : wallSource === 'sat_auto'
+          ? `AI 已识图锁定卫星路面边界（均宽 ${analysis.trackWidthM.toFixed(1)}m）`
+          : satVisible
+            ? '卫星底图已叠加（可切 Esri 自动识图或点「描边界」）'
+            : satStatus.loading > 0
+              ? '正在加载真实卫星图并识别路面边界…'
+              : `实跑分散 ${analysis.realSpreadM.toFixed(1)} m`;
     ctx.fillText(`${wallTag} · ${analysis.realLaps.length} 圈`, 14 * scaleUi, 19 * scaleUi);
 
     // 9. Bottom Compact Telemetry Strip + 5m Scale Bar
@@ -737,9 +744,8 @@ function buildActionPlan(
 
 export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const [mode, setMode] = useState<CompareMode>('multi');
-  const [satProvider, setSatProvider] = useState<SatelliteProvider>(() =>
-    inChinaBounds(session.originLat, session.originLon) ? 'gaode' : 'esri',
-  );
+  // Default to Esri World Imagery so CORS pixel reading works out-of-the-box for automatic asphalt wall detection
+  const [satProvider, setSatProvider] = useState<SatelliteProvider>('esri');
   const [satOffset, setSatOffset] = useState<SatelliteOffset>(() =>
     loadSatelliteOffset(session.originLat, session.originLon),
   );
@@ -790,9 +796,46 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     saveSatelliteOffset(session.originLat, session.originLon, zero);
   };
 
+  const baseAnalysis = useMemo(
+    () => buildCornerLineAnalysis(session, corner, trackWidthM),
+    [session, corner, trackWidthM],
+  );
+
+  // Automatically read real satellite pixels to detect asphalt edges whenever tiles load or offset changes
+  const satDetect: WallDetectionResult = useMemo(() => {
+    if (customWalls || satProvider === 'none' || !baseAnalysis) {
+      return { status: 'unavailable', walls: null };
+    }
+    return detectCornerWallsFromSatellite(
+      session.originLat,
+      session.originLon,
+      satProvider,
+      satOffset,
+      baseAnalysis,
+    );
+  }, [
+    customWalls,
+    satProvider,
+    satOffset,
+    baseAnalysis,
+    session.originLat,
+    session.originLon,
+    tileTick,
+  ]);
+
+  const effectiveWalls = customWalls ?? satDetect.walls ?? null;
+  const wallSource: 'manual' | 'sat_auto' | 'estimated' = customWalls
+    ? 'manual'
+    : satDetect.walls
+      ? 'sat_auto'
+      : 'estimated';
+
   const analysis = useMemo(
-    () => buildCornerLineAnalysis(session, corner, trackWidthM, customWalls),
-    [session, corner, trackWidthM, customWalls],
+    () =>
+      effectiveWalls
+        ? buildCornerLineAnalysis(session, corner, trackWidthM, effectiveWalls)
+        : baseAnalysis,
+    [session, corner, trackWidthM, effectiveWalls, baseAnalysis],
   );
 
   const [lapA, setLapA] = useState<number | null>(null);
@@ -899,6 +942,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
       lateralMag,
       satProvider,
       satOffset,
+      wallSource,
       wallStep !== 'off' ? draftWalls : null,
       wallStep,
       Math.min(vis.duration, timeSec),
@@ -916,6 +960,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     lateralMag,
     satProvider,
     satOffset,
+    wallSource,
     draftWalls,
     wallStep,
     timeSec,
@@ -942,7 +987,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     setPlaying(false);
     setLateralMag(1);
     if (satProvider === 'none') {
-      setSatProvider(inChinaBounds(session.originLat, session.originLon) ? 'gaode' : 'esri');
+      setSatProvider('esri');
     }
     setDraftWalls(customWalls ? structuredClone(customWalls) : { inner: [], outer: [] });
     setWallStep('inner');
@@ -1006,6 +1051,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           lateralMag,
           satProvider,
           satOffset,
+          wallSource,
           null,
           'off',
           simT,
@@ -1096,7 +1142,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <label className="coach-inline-ctl" title="切换真实卫星底图源（高德 GCJ-02 / Esri WGS-84）">
+            <label className="coach-inline-ctl" title="切换真实卫星底图源（Esri 支持 AI 自动识图提取真实路面边界）">
               <Globe size={12} className="text-sky-400" />
               <select
                 aria-label="真实卫星地图"
@@ -1107,20 +1153,20 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                   if (next !== 'none') setLateralMag(1);
                 }}
               >
+                <option value="esri">Esri 卫星 (AI识图)</option>
                 <option value="gaode">高德卫星</option>
-                <option value="esri">Esri 卫星</option>
                 <option value="none">纯黑底图</option>
               </select>
             </label>
 
             <button
               type="button"
-              className={'coach-inline-ctl' + (analysis.hasCustomWalls || wallStep !== 'off' ? ' is-active' : '')}
+              className={'coach-inline-ctl' + (customWalls || wallStep !== 'off' ? ' is-active' : '')}
               onClick={() => (wallStep === 'off' ? startWallTrace() : setWallStep('off'))}
-              title="照着卫星图点选真实内侧路肩与外侧护栏，让 AI 赛车线严格贴合真实赛道空间"
+              title="照着卫星图手动微调真实内侧路肩与外侧护栏"
             >
               <PenTool size={12} />
-              <span>{analysis.hasCustomWalls ? '已标边界' : '描边界'}</span>
+              <span>{customWalls ? '手动边界' : '描边界'}</span>
             </button>
 
             <label className="coach-inline-ctl" title="叠加本场所有有效圈真实 GPS 轨迹（绿快→红慢）">
@@ -1185,7 +1231,17 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
 
           {/* Compact floating satellite alignment nudge pill */}
           {satProvider !== 'none' && lateralMag === 1 && wallStep === 'off' && (
-            <div className="sat-nudge-pill" title="若卫星图与 GPS 存在 1~3 米偏移，点击微调并自动为本赛道保存">
+            <div className="sat-nudge-pill" title="若卫星图与 GPS 存在 1~3 米偏移，点击微调并自动重算 AI 边界">
+              {satDetect.status === 'cors_blocked' && !customWalls && (
+                <button
+                  type="button"
+                  onClick={() => setSatProvider('esri')}
+                  className="text-amber-400 px-1.5"
+                  title="当前瓦片源禁止像素读取，切换到 Esri 卫星即可自动识别真实路面边界"
+                >
+                  切Esri识图
+                </button>
+              )}
               <span>对齐底图</span>
               <button type="button" onClick={() => nudgeSat(-0.5, 0)}>←</button>
               <button type="button" onClick={() => nudgeSat(0, 0.5)}>↑</button>
@@ -1246,9 +1302,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                     </button>
                   </>
                 )}
-                {analysis.hasCustomWalls && (
+                {customWalls && (
                   <button type="button" onClick={clearCustomWalls} className="text-rose-400">
-                    清除边界
+                    清除手动边界
                   </button>
                 )}
                 <button type="button" onClick={() => setWallStep('off')}>

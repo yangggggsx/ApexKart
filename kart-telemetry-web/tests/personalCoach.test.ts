@@ -14,6 +14,7 @@ import {
   diagnoseLineComparison,
 } from '../src/telemetry/cornerLineModel';
 import { lonLatToTile, tileToLonLat, wgs84ToGcj02 } from '../src/telemetry/satelliteTiles';
+import { detectWallsFromImageBuffer } from '../src/telemetry/satelliteWallDetector';
 import { run, sample } from './helpers';
 
 const s = run(),
@@ -254,5 +255,69 @@ describe('leave-one-out learning and retest isolation', () => {
       expect(off).toBeGreaterThanOrEqual(sp.rightEdgeOff);
       expect(off).toBeLessThanOrEqual(sp.leftEdgeOff);
     }
+  });
+  it('auto-detects real asymmetric asphalt boundaries from satellite pixels and adapts AI racing line', () => {
+    const corner = s.corners[0];
+    const base = buildCornerLineAnalysis(s, corner, 8)!;
+    // Build a synthetic 256x256 satellite RGBA image: green grass outside, dark grey asphalt strictly
+    // inside [outer=-1.2m, inner=+3.2m] around the real driven spine
+    const W = 256;
+    const H = 256;
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity;
+    for (const sp of base.spine) {
+      minX = Math.min(minX, sp.x - 10);
+      maxX = Math.max(maxX, sp.x + 10);
+      minY = Math.min(minY, sp.y - 10);
+      maxY = Math.max(maxY, sp.y + 10);
+    }
+    const scale = Math.min((W - 20) / (maxX - minX), (H - 20) / (maxY - minY));
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const toScreen = (wx: number, wy: number) => ({
+      sx: W * 0.5 + (wx - cx) * scale,
+      sy: H * 0.5 - (wy - cy) * scale,
+    });
+    const data = new Uint8ClampedArray(W * H * 4);
+    for (let py = 0; py < H; py++) {
+      const wy = cy - (py - H * 0.5) / scale;
+      for (let px = 0; px < W; px++) {
+        const wx = cx + (px - W * 0.5) / scale;
+        // Find nearest spine point
+        let bestIdx = 0;
+        let bestD2 = Infinity;
+        for (let i = 0; i < base.spine.length; i++) {
+          const d2 = (wx - base.spine[i].x) ** 2 + (wy - base.spine[i].y) ** 2;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = i;
+          }
+        }
+        const sp = base.spine[bestIdx];
+        const inside = ((wx - sp.x) * sp.nx + (wy - sp.y) * sp.ny) * base.insideSign;
+        const onAsphalt = inside >= -1.2 && inside <= 3.2;
+        const idx = (py * W + px) * 4;
+        if (onAsphalt) {
+          data[idx] = 68;
+          data[idx + 1] = 70;
+          data[idx + 2] = 74;
+        } else {
+          data[idx] = 42;
+          data[idx + 1] = 128;
+          data[idx + 2] = 48;
+        }
+        data[idx + 3] = 255;
+      }
+    }
+    const detected = detectWallsFromImageBuffer(data, W, H, base, toScreen);
+    expect(detected).not.toBeNull();
+    // Should detect close to the real 4.4m asphalt width (not default 8m!)
+    expect(detected!.avgWidthM).toBeGreaterThan(3.5);
+    expect(detected!.avgWidthM).toBeLessThan(6.0);
+    const adapted = buildCornerLineAnalysis(s, corner, 8, detected!.walls)!;
+    expect(adapted.hasCustomWalls).toBe(true);
+    expect(adapted.trackWidthM).toBeLessThan(6.0);
   });
 });
