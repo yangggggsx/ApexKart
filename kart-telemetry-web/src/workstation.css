@@ -1212,16 +1212,6 @@ footer {
 .history-scroll thead {
   background: var(--surface);
 }
-.apex .font-mono,
-.race td,
-.lap-pill span,
-.scope-foot,
-.duel-data,
-.trend-grid span {
-  font-family: var(--data);
-  font-weight: 600;
-  font-variant-numeric: lining-nums tabular-nums;
-}
 .trend {
   background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.03));
 }
@@ -1810,4 +1800,39 @@ footer {
   font-family: var(--data);
   font-weight: 600;
   font-variant-numeric: lining-nums tabular-nums;
+}
+.channel-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.channel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 2px;
+  background: #121214;
+  color: #71717a;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s, color 0.15s;
+}
+.channel-toggle:hover {
+  color: #e4e4e7;
+}
+.channel-toggle.is-on {
+  background: #1c1c20;
+  color: #ffffff;
+}
+.channel-toggle input {
+  width: 12px;
+  height: 12px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }

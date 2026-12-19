@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Flag, Crosshair, Maximize2, Minimize2 } from 'lucide-react';
 import { GGDiagram } from './GGDiagram';
-import { TelemetryCharts } from './TelemetryCharts';
+import { TelemetryCharts, type TelemetryChannel } from './TelemetryCharts';
 import { TrackMapCanvas } from './TrackMapCanvas';
 import type { SessionAnalytics } from '../telemetry/types';
 import type { AnalysisConfig } from '../telemetry/analyzeSession';
@@ -18,6 +18,13 @@ type Props = {
   toggleGate: () => void;
   setGate: (gate: NonNullable<AnalysisConfig['customGatePoints']>) => void;
 };
+const channelOptions: { id: TelemetryChannel; label: string }[] = [
+  { id: 'speed', label: '速度' },
+  { id: 'delta', label: '时间差' },
+  { id: 'pedal', label: '踏板' },
+  { id: 'forces', label: '加速度' },
+];
+const defaultChannels: TelemetryChannel[] = ['speed', 'delta', 'pedal', 'forces'];
 const signed = (n: number, precision = 3) => (n > 0 ? '+' : '') + n.toFixed(precision);
 const label = (n: number) => (n ? 'L' + n : '外部PB');
 const colors = {
@@ -63,6 +70,30 @@ export function TelemetryDesk({
   };
   const [ideal, setIdeal] = useState(true);
   const [expanded, expand] = useState(false);
+  const [channels, setChannels] = useState<TelemetryChannel[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('apexkart.channels') ?? 'null');
+      if (Array.isArray(saved) && saved.length > 0) return saved;
+    } catch {
+      /* ignore */
+    }
+    return defaultChannels;
+  });
+  const toggleChannel = (id: TelemetryChannel) => {
+    setChannels((prev) => {
+      const has = prev.includes(id);
+      if (has && prev.length <= 1) return prev;
+      const next = has
+        ? prev.filter((c) => c !== id)
+        : defaultChannels.filter((c) => c === id || prev.includes(c));
+      try {
+        localStorage.setItem('apexkart.channels', JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
   const maxDelta = Math.max(0.01, ...s.corners.map((c) => Math.abs(c.deltaSeconds)));
   const target = s.laps.find((l) => l.lapNumber === s.targetLapNumber)!;
   const local = s.laps.filter((l) => l.sessionTag === 'current');
@@ -208,7 +239,7 @@ export function TelemetryDesk({
             </button>
           </div>
         </div>
-        <div className="sector-switch" aria-label="弯道放大">
+        <div className="sector-switch" aria-label="弯道与曲线筛选">
           <button aria-pressed={!focus} onClick={() => setFocus(null)}>
             全圈
           </button>
@@ -222,6 +253,26 @@ export function TelemetryDesk({
               {c.id}
             </button>
           ))}
+          <div className="channel-toggles" role="group" aria-label="显示图表">
+            {channelOptions.map((ch) => {
+              const checked = channels.includes(ch.id);
+              return (
+                <label
+                  key={ch.id}
+                  className={'channel-toggle' + (checked ? ' is-on' : '')}
+                  title={checked && channels.length === 1 ? '至少保留 1 张图表' : undefined}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={checked && channels.length === 1}
+                    onChange={() => toggleChannel(ch.id)}
+                  />
+                  <span>{ch.label}</span>
+                </label>
+              );
+            })}
+          </div>
         </div>
         <div className="chart-area">
           <TelemetryCharts
@@ -232,6 +283,7 @@ export function TelemetryDesk({
             referenceLapNumber={s.referenceLapNumber}
             targetLapNumber={s.targetLapNumber}
             showIdealSpeed={ideal}
+            channels={channels}
             onHoverS={hover}
           />
         </div>

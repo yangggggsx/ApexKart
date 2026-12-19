@@ -1,6 +1,15 @@
 import { useLayoutEffect, useRef, type PointerEvent } from 'react';
 import type { AlignedPoint, CornerSegment } from '../telemetry/types';
 import { usePlotSize } from './usePlotSize';
+export type TelemetryChannel = 'speed' | 'delta' | 'pedal' | 'forces';
+const defaultChannels: TelemetryChannel[] = ['speed', 'delta', 'pedal', 'forces'];
+const channelWeight: Record<TelemetryChannel, number> = {
+  speed: 0.34,
+  delta: 0.22,
+  pedal: 0.22,
+  forces: 0.22,
+};
+
 type Props = {
   alignedPoints: AlignedPoint[];
   corners: CornerSegment[];
@@ -9,6 +18,7 @@ type Props = {
   referenceLapNumber: number;
   targetLapNumber: number;
   showIdealSpeed: boolean;
+  channels?: TelemetryChannel[];
   onHoverS: (s: number | null) => void;
 };
 type Value = (p: AlignedPoint) => number;
@@ -23,6 +33,7 @@ export function TelemetryCharts({
   activeS,
   focusedCornerId,
   showIdealSpeed,
+  channels = defaultChannels,
   onHoverS,
   referenceLapNumber,
   targetLapNumber,
@@ -59,14 +70,15 @@ export function TelemetryCharts({
       activeS !== null && activeS >= start && activeS <= end
         ? (points.find((p) => p.s >= activeS) ?? points.at(-1))
         : null;
-    const heading = narrow ? 35 : 38,
-      space = h - 4 * heading - 12,
-      heights = [0.32, 0.22, 0.23, 0.23];
+    const activeChannels = channels.length ? channels : defaultChannels;
+    const totalWeight = activeChannels.reduce((sum, ch) => sum + channelWeight[ch], 0);
+    const heading = narrow ? 35 : 38;
+    const space = Math.max(40, h - activeChannels.length * heading - 10);
     const ticks = Math.max(3, Math.min(10, Math.floor(width / 74)));
     let top = 0;
     // Put captions in their own row. All channels share a distance axis.
     const band = (
-      index: number,
+      channel: TelemetryChannel,
       title: string,
       unit: string,
       legend: [string, string][],
@@ -76,7 +88,7 @@ export function TelemetryCharts({
       format: (n: number) => string,
     ) => {
       const y0 = top + heading,
-        y1 = y0 + space * heights[index],
+        y1 = y0 + (space * channelWeight[channel]) / totalWeight,
         mid = top + heading * 0.52;
       const y = (v: number) => y1 - ((v - min) / (max - min)) * (y1 - y0);
       ctx.textAlign = 'left';
@@ -181,27 +193,31 @@ export function TelemetryCharts({
       return { line, finish, gradient, y, y0, y1 };
     };
 
-    const speeds = points.flatMap((p) => [
-      p.refSpeedKmh,
-      p.targetSpeedKmh,
-      ...(showIdealSpeed ? [p.idealSpeedKmh] : []),
-    ]);
-    const low = Math.max(0, Math.floor((Math.min(...speeds) - 2) / 10) * 10),
-      high = Math.ceil((Math.max(...speeds) + 2) / 10) * 10;
-    const speed = band(
-      0,
-      '速度',
-      'km/h',
-      [],
-      low,
-      high,
-      Array.from({ length: 5 }, (_, i) => low + (i * (high - low)) / 4),
-      (v) => String(+v.toFixed(1)),
-    );
-    if (showIdealSpeed) speed.line((p) => p.idealSpeedKmh, green, 1.25, [2, 4]);
-    speed.line((p) => p.refSpeedKmh, blue, 1.6, [5, 3]);
-    speed.line((p) => p.targetSpeedKmh, amber, 1.8);
-    speed.finish((p) => p.targetSpeedKmh, amber);
+    if (activeChannels.includes('speed')) {
+      const speeds = points.flatMap((p) => [
+        p.refSpeedKmh,
+        p.targetSpeedKmh,
+        ...(showIdealSpeed ? [p.idealSpeedKmh] : []),
+      ]);
+      const low = Math.max(0, Math.floor((Math.min(...speeds) - 2) / 10) * 10),
+        high = Math.ceil((Math.max(...speeds) + 2) / 10) * 10;
+      const speed = band(
+        'speed',
+        '速度',
+        'km/h',
+        [],
+        low,
+        high,
+        Array.from({ length: 5 }, (_, i) => low + (i * (high - low)) / 4),
+        (v) => String(+v.toFixed(1)),
+      );
+      if (showIdealSpeed) speed.line((p) => p.idealSpeedKmh, green, 1.25, [2, 4]);
+      speed.line((p) => p.refSpeedKmh, blue, 1.6, [5, 3]);
+      speed.line((p) => p.targetSpeedKmh, amber, 1.8);
+      speed.finish((p) => p.targetSpeedKmh, amber);
+    }
+
+    // Draw corner ID markers along the top header of the first visible band
     ctx.font = '600 11px ' + numbers;
     ctx.textAlign = 'center';
     ctx.fillStyle = '#929ead';
@@ -214,95 +230,103 @@ export function TelemetryCharts({
       }
     }
 
-    const abs = Math.max(0.05, ...points.map((p) => Math.abs(p.deltaT)));
-    const step = Math.pow(10, Math.floor(Math.log10(abs))) / 2;
-    const limit = Math.ceil((abs * 1.08) / step) * step;
-    const delta = band(
-      1,
-      '时间差',
-      's',
-      [
-        ['快于基准', green],
-        ['慢于基准', rose],
-      ],
-      -limit,
-      limit,
-      [-limit, 0, limit],
-      (v) => (v > 0 ? '+' : '') + Number(v.toPrecision(3)),
-    );
-    const fill = ctx.createLinearGradient(0, delta.y0, 0, delta.y1);
-    const stroke = ctx.createLinearGradient(0, delta.y0, 0, delta.y1);
-    for (const [at, color] of [
-      [0, rose],
-      [0.5, rose],
-      [0.5, green],
-      [1, green],
-    ] as const) {
-      fill.addColorStop(at, color + '26');
-      stroke.addColorStop(at, color);
-    }
-    delta.line((p) => p.deltaT, stroke, 1.9, [], { base: 0, fill });
-    delta.finish((p) => p.deltaT, active && active.deltaT < 0 ? green : rose);
-    const pedal = band(
-      2,
-      '推算踏板',
-      '%',
-      [
-        ['油门', green],
-        ['制动', rose],
-        ['滑行', violet],
-        ['基准', blue],
-      ],
-      -100,
-      100,
-      [-100, 0, 100],
-      String,
-    );
-    points.forEach((p, i) => {
-      if (i && p.targetState === 'coasting') {
-        ctx.fillStyle = violet + '49';
-        ctx.fillRect(
-          x(points[i - 1].s),
-          pedal.y0,
-          Math.max(1, x(p.s) - x(points[i - 1].s)),
-          pedal.y1 - pedal.y0,
-        );
+    if (activeChannels.includes('delta')) {
+      const abs = Math.max(0.05, ...points.map((p) => Math.abs(p.deltaT)));
+      const step = Math.pow(10, Math.floor(Math.log10(abs))) / 2;
+      const limit = Math.ceil((abs * 1.08) / step) * step;
+      const delta = band(
+        'delta',
+        '时间差',
+        's',
+        [
+          ['快于基准', green],
+          ['慢于基准', rose],
+        ],
+        -limit,
+        limit,
+        [-limit, 0, limit],
+        (v) => (v > 0 ? '+' : '') + Number(v.toPrecision(3)),
+      );
+      const fill = ctx.createLinearGradient(0, delta.y0, 0, delta.y1);
+      const stroke = ctx.createLinearGradient(0, delta.y0, 0, delta.y1);
+      for (const [at, color] of [
+        [0, rose],
+        [0.5, rose],
+        [0.5, green],
+        [1, green],
+      ] as const) {
+        fill.addColorStop(at, color + '26');
+        stroke.addColorStop(at, color);
       }
-    });
-    pedal.line((p) => p.targetThrottle, green, 1.25, [], {
-      base: 0,
-      fill: pedal.gradient(green, 0, 100),
-    });
-    pedal.line((p) => -p.targetBrake, rose, 1.25, [], {
-      base: 0,
-      fill: pedal.gradient(rose, 0, -100),
-    });
-    pedal.line((p) => (p.refBrake > 0 ? -p.refBrake : p.refThrottle), blue + 'b0', 1.2, [3, 4]);
-    pedal.finish(
-      (p) => p.targetThrottle - p.targetBrake,
-      active && active.targetBrake > 0 ? rose : green,
-    );
-    const maxG = Math.max(
-      1,
-      ...points.map((p) => Math.max(Math.abs(p.targetLatG), Math.abs(p.targetLongG))),
-    );
-    const gLim = Math.ceil(maxG * 2) / 2;
-    const forces = band(
-      3,
-      '加速度',
-      'G',
-      [
-        ['纵向', '#ffb45a'],
-        ['横向', violet],
-      ],
-      -gLim,
-      gLim,
-      [-gLim, 0, gLim],
-      String,
-    );
-    forces.line((p) => p.targetLatG, violet, 1.6);
-    forces.line((p) => p.targetLongG, '#ffb45a', 1.6);
-    forces.finish((p) => p.targetLatG, violet);
+      delta.line((p) => p.deltaT, stroke, 1.9, [], { base: 0, fill });
+      delta.finish((p) => p.deltaT, active && active.deltaT < 0 ? green : rose);
+    }
+
+    if (activeChannels.includes('pedal')) {
+      const pedal = band(
+        'pedal',
+        '推算踏板',
+        '%',
+        [
+          ['油门', green],
+          ['制动', rose],
+          ['滑行', violet],
+          ['基准', blue],
+        ],
+        -100,
+        100,
+        [-100, 0, 100],
+        String,
+      );
+      points.forEach((p, i) => {
+        if (i && p.targetState === 'coasting') {
+          ctx.fillStyle = violet + '49';
+          ctx.fillRect(
+            x(points[i - 1].s),
+            pedal.y0,
+            Math.max(1, x(p.s) - x(points[i - 1].s)),
+            pedal.y1 - pedal.y0,
+          );
+        }
+      });
+      pedal.line((p) => p.targetThrottle, green, 1.25, [], {
+        base: 0,
+        fill: pedal.gradient(green, 0, 100),
+      });
+      pedal.line((p) => -p.targetBrake, rose, 1.25, [], {
+        base: 0,
+        fill: pedal.gradient(rose, 0, -100),
+      });
+      pedal.line((p) => (p.refBrake > 0 ? -p.refBrake : p.refThrottle), blue + 'b0', 1.2, [3, 4]);
+      pedal.finish(
+        (p) => p.targetThrottle - p.targetBrake,
+        active && active.targetBrake > 0 ? rose : green,
+      );
+    }
+
+    if (activeChannels.includes('forces')) {
+      const maxG = Math.max(
+        1,
+        ...points.map((p) => Math.max(Math.abs(p.targetLatG), Math.abs(p.targetLongG))),
+      );
+      const gLim = Math.ceil(maxG * 2) / 2;
+      const forces = band(
+        'forces',
+        '加速度',
+        'G',
+        [
+          ['纵向', '#ffb45a'],
+          ['横向', violet],
+        ],
+        -gLim,
+        gLim,
+        [-gLim, 0, gLim],
+        String,
+      );
+      forces.line((p) => p.targetLatG, violet, 1.6);
+      forces.line((p) => p.targetLongG, '#ffb45a', 1.6);
+      forces.finish((p) => p.targetLatG, violet);
+    }
   }, [
     w,
     h,
@@ -314,6 +338,7 @@ export function TelemetryCharts({
     corners,
     turn,
     showIdealSpeed,
+    channels,
     left,
     narrow,
     right,
