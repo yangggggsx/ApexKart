@@ -114,7 +114,7 @@ export function TelemetryCharts({
         ctx.fillRect(Math.round(px), y0, 1, y1 - y0);
       }
       ctx.textAlign = 'right';
-      ctx.font = '500 ' + (narrow ? 10 : 11.5) + 'px ' + numbers;
+      ctx.font = '600 ' + (narrow ? 10 : 11.5) + 'px ' + numbers;
       for (const v of levels) {
         const py = y(v);
         ctx.fillStyle = v === 0 ? '#333333' : '#1b1b1b';

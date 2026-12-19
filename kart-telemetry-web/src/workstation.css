@@ -15,7 +15,8 @@
   --ui:
     -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei', sans-serif;
-  --data: 'SF Mono', ui-monospace, Menlo, Monaco, monospace;
+  --data:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC', sans-serif;
   --timing: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', sans-serif;
   --font-sans: var(--ui);
   --font-mono: var(--data);
@@ -543,7 +544,8 @@ footer {
 }
 .hero-potential small {
   font-size: 12px;
-  color: var(--muted);
+  font-weight: 600;
+  color: #b0b0b6;
   font-family: var(--data);
 }
 .hero-ladder {
@@ -582,6 +584,7 @@ footer {
   justify-content: space-between;
   gap: 10px;
   font-size: 12px;
+  font-weight: 600;
   font-family: var(--data);
   flex-wrap: wrap;
 }
@@ -930,9 +933,9 @@ footer {
 }
 .laps td {
   height: 36px;
-  font: 500 13px var(--data);
-  color: #c3cbd5;
-  border-top: 1px solid #242a32;
+  font: 600 13px var(--data);
+  color: #e4e4e7;
+  border-top: 1px solid #151517;
 }
 .laps td:nth-child(-n + 2) {
   font-weight: 600;
@@ -1085,7 +1088,7 @@ footer {
 .sector-table {
   display: flex;
   min-width: max-content;
-  font: 500 13px var(--data);
+  font: 600 13px var(--data);
   text-align: center;
 }
 .sector-table > * {
@@ -1208,6 +1211,16 @@ footer {
 }
 .history-scroll thead {
   background: var(--surface);
+}
+.apex .font-mono,
+.race td,
+.lap-pill span,
+.scope-foot,
+.duel-data,
+.trend-grid span {
+  font-family: var(--data);
+  font-weight: 600;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 .trend {
   background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.03));
@@ -1787,4 +1800,14 @@ footer {
 }
 .history-scroll thead {
   background: var(--surface);
+}
+.apex .font-mono,
+.race td,
+.lap-pill span,
+.scope-foot,
+.duel-data,
+.trend-grid span {
+  font-family: var(--data);
+  font-weight: 600;
+  font-variant-numeric: lining-nums tabular-nums;
 }
