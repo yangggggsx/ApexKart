@@ -35,11 +35,15 @@ export interface VehicleDynamicsModel {
   lateralJerkLimitGps: number;
   /** Identified effective power-to-mass ratio (W/kg) from straight-line full-throttle segments */
   effectivePowerWPerKg: number;
+  /** Clutch/peak-torque knee speed (m/s) in a_drive(v) = (P/m) / sqrt(v^2 + v_knee^2) */
+  powerKneeSpeedMs: number;
   /** Rolling resistance + aero drag deceleration coefficients: a_drag(v) = c0 + c2 * v^2 (in m/s^2) */
   rollingDragMs2: number;
   aeroDragCoeff: number;
-  /** Observed practical top speed (km/h) */
+  /** Observed practical top speed in session telemetry (km/h) */
   topSpeedKmh: number;
+  /** Physical aerodynamic equilibrium terminal velocity where a_net(v) = 0 (km/h) */
+  terminalSpeedKmh: number;
   /** Strictly monotonic, noise-filtered straight-line acceleration curve a_engine(v) */
   accelCurve: AccelPoint[];
   /** Diagnostic sample counts for transparency */
@@ -133,28 +137,61 @@ export function lateralGripAtSpeed(model: VehicleDynamicsModel, speedKmh: number
 }
 
 /**
- * Monotonically non-increasing straight-line engine acceleration at speed (in g).
+ * Smooth physical net longitudinal acceleration on a straight (in m/s^2):
+ *   a_net(v) = (P/m) / sqrt(v^2 + v_knee^2) - c_roll - c_aero * v^2
+ * Strictly decreasing with speed, smoothly approaching 0 at aerodynamic equilibrium v_term,
+ * and negative above v_term (natural aerodynamic drag bleed, never a flat artificial ceiling).
  */
-export function engineAccelAtSpeedG(model: VehicleDynamicsModel, speedKmh: number): number {
-  const curve = model.accelCurve;
-  if (curve.length === 0) return 0.16;
-  if (speedKmh <= curve[0].speedKmh) return curve[0].maxLongG;
-  const last = curve[curve.length - 1];
-  if (speedKmh >= last.speedKmh) {
-    // Decay smoothly toward 0 at top speed
-    const over = Math.max(0, speedKmh - last.speedKmh);
-    const span = Math.max(4, model.topSpeedKmh - last.speedKmh + 2);
-    return Math.max(0.005, last.maxLongG * (1 - clamp(over / span, 0, 1)));
-  }
-  for (let i = 0; i < curve.length - 1; i++) {
-    const a = curve[i];
-    const b = curve[i + 1];
-    if (speedKmh >= a.speedKmh && speedKmh <= b.speedKmh) {
-      const t = (speedKmh - a.speedKmh) / Math.max(1e-3, b.speedKmh - a.speedKmh);
-      return a.maxLongG + (b.maxLongG - a.maxLongG) * t;
+export function physicalStraightAccelMs2(
+  powerWPerKg: number,
+  kneeSpeedMs: number,
+  rollingDragMs2: number,
+  aeroDragCoeff: number,
+  speedMs: number,
+): number {
+  const v = Math.max(0, speedMs);
+  const thrust = powerWPerKg / Math.sqrt(v * v + kneeSpeedMs * kneeSpeedMs);
+  const drag = rollingDragMs2 + aeroDragCoeff * v * v;
+  return thrust - drag;
+}
+
+/**
+ * Solve the unique positive aerodynamic equilibrium velocity v_term (m/s) where a_net(v_term) = 0.
+ */
+export function solveTerminalSpeedMs(
+  powerWPerKg: number,
+  kneeSpeedMs: number,
+  rollingDragMs2: number,
+  aeroDragCoeff: number,
+): number {
+  if (powerWPerKg / Math.max(0.5, kneeSpeedMs) <= rollingDragMs2) return 5;
+  let lo = 1;
+  let hi = 120;
+  for (let it = 0; it < 36; it++) {
+    const mid = 0.5 * (lo + hi);
+    if (physicalStraightAccelMs2(powerWPerKg, kneeSpeedMs, rollingDragMs2, aeroDragCoeff, mid) > 0) {
+      lo = mid;
+    } else {
+      hi = mid;
     }
   }
-  return 0.08;
+  return 0.5 * (lo + hi);
+}
+
+/**
+ * Continuous, strictly monotonic straight-line engine acceleration at speed (in g).
+ * Smoothly approaches 0 at terminalSpeedKmh and becomes slightly negative above terminalSpeedKmh.
+ */
+export function engineAccelAtSpeedG(model: VehicleDynamicsModel, speedKmh: number): number {
+  const vMs = Math.max(0, speedKmh / 3.6);
+  const aMs2 = physicalStraightAccelMs2(
+    model.effectivePowerWPerKg,
+    model.powerKneeSpeedMs,
+    model.rollingDragMs2,
+    model.aeroDragCoeff,
+    vMs,
+  );
+  return aMs2 / G_ACCEL;
 }
 
 /**
@@ -194,9 +231,12 @@ export function availableAccelG(
   const engineG = engineAccelAtSpeedG(model, speedKmh);
   // Mild physical tire slip-angle induced drag (~0.025 * |ay|, ~0.025g at 1g cornering)
   const inducedCornerDragG = 0.025 * Math.min(absLatG, latMax);
-  const netEngineG = Math.max(0, engineG - inducedCornerDragG);
+  const netEngineG = engineG - inducedCornerDragG;
+  // When drag exceeds engine thrust (e.g., above aerodynamic terminal speed or high-speed kink scrub),
+  // allow gentle natural aerodynamic deceleration instead of freezing flat at 0.
+  const accelG = netEngineG >= 0 ? Math.min(tireTractionG, netEngineG) : Math.max(-0.12, netEngineG);
   return {
-    accelG: Math.min(tireTractionG, netEngineG),
+    accelG,
     latUsageRatio: uy,
   };
 }
@@ -218,17 +258,19 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
       brakeJerkLimitGps: 4.0,
       accelJerkLimitGps: 3.0,
       lateralJerkLimitGps: 5.5,
-      effectivePowerWPerKg: 35,
-      rollingDragMs2: 0.18,
-      aeroDragCoeff: 0.0018,
+      effectivePowerWPerKg: 42,
+      powerKneeSpeedMs: 10,
+      rollingDragMs2: 0.2,
+      aeroDragCoeff: 0.0024,
       topSpeedKmh: 78,
+      terminalSpeedKmh: 82.5,
       accelCurve: [
-        { speedKmh: 25, maxLongG: 0.24, count: 0 },
-        { speedKmh: 35, maxLongG: 0.21, count: 0 },
-        { speedKmh: 45, maxLongG: 0.17, count: 0 },
-        { speedKmh: 55, maxLongG: 0.13, count: 0 },
-        { speedKmh: 65, maxLongG: 0.09, count: 0 },
-        { speedKmh: 75, maxLongG: 0.05, count: 0 },
+        { speedKmh: 25, maxLongG: 0.31, count: 0 },
+        { speedKmh: 35, maxLongG: 0.25, count: 0 },
+        { speedKmh: 45, maxLongG: 0.19, count: 0 },
+        { speedKmh: 55, maxLongG: 0.14, count: 0 },
+        { speedKmh: 65, maxLongG: 0.08, count: 0 },
+        { speedKmh: 75, maxLongG: 0.03, count: 0 },
       ],
       sampleCounts: { steadyCornerSamples: 0, steadyBrakeSamples: 0, steadyAccelSamples: 0 },
       gripSource: '默认值',
@@ -296,67 +338,179 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.97) : 0.7;
   const pureBrakeLimitG = clamp(rawBrake, 0.45, 1.45);
 
-  // 3. Monotonic straight-line engine acceleration outer hull a_engine(v) (0.3s sustained, |latG| < 0.25)
-  const bucketSize = 8;
-  const minBin = 20;
-  const maxBin = Math.max(44, Math.ceil(topSpeedKmh / bucketSize) * bucketSize);
-  const rawCurve: AccelPoint[] = [];
+  // 3. Unbiased straight-line full-throttle acceleration extraction (0.35s sustained, |latG| < 0.25)
+  // Using 0.35s averaging filters single-sample GPS spikes without blunting short-straight exits,
+  // AND allowing susLongAccelG > -0.012 preserves genuine near-terminal-velocity samples (0.00–0.015g)
+  // instead of truncating them and biasing high-speed acceleration upward.
+  const susLongAccelG = rollingSustainedMean(samples, (s) => s.longG, 0.35);
+  const enteringBrake = new Uint8Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const t0 = samples[i].time;
+    for (let j = i + 1; j < samples.length; j++) {
+      const dt = samples[j].time - t0;
+      if (dt < 0 || dt > 0.35) break;
+      if (susLongG[j] < -0.09) {
+        enteringBrake[i] = 1;
+        break;
+      }
+    }
+  }
+
+  const bucketSize = 5;
+  const minObsSpeed = Math.max(15, Math.floor(percentile(speeds, 0.02) / bucketSize) * bucketSize);
+  const minBin = Math.min(20, minObsSpeed);
+  const maxBin = Math.max(45, Math.ceil((topSpeedKmh + 1) / bucketSize) * bucketSize);
+  const fitBins: { vMs: number; aMs2: number; count: number }[] = [];
+  const binCounts = new Map<number, number>();
   let steadyAccelSamples = 0;
 
   for (let sMin = minBin; sMin < maxBin; sMin += bucketSize) {
     const vals: number[] = [];
     for (let i = 0; i < samples.length; i++) {
       const v = samples[i].speedKmh;
-      if (v >= sMin && v < sMin + bucketSize && Math.abs(susLatG[i]) < 0.25 && susLongG[i] > 0.015) {
-        vals.push(susLongG[i]);
+      if (
+        v >= sMin &&
+        v < sMin + bucketSize &&
+        Math.abs(susLatG[i]) < 0.25 &&
+        !enteringBrake[i] &&
+        susLongAccelG[i] > -0.012
+      ) {
+        vals.push(susLongAccelG[i]);
       }
     }
     vals.sort((a, b) => a - b);
     steadyAccelSamples += vals.length;
     const midV = sMin + bucketSize * 0.5;
-    const fallback = Math.max(0.025, 0.28 * (1 - midV / (topSpeedKmh * 1.06)));
-    const obs = vals.length >= 5 ? percentile(vals, 0.96) : fallback;
-    rawCurve.push({
-      speedKmh: midV,
-      maxLongG: clamp(obs, 0.02, 0.58),
-      count: vals.length,
-    });
-  }
-
-  // Enforce physical monotonicity: acceleration in a fixed-gear kart cannot rise with speed
-  // Sweep backward from top speed so high-speed drag bounds low-speed spikes cleanly,
-  // while keeping genuinely strong low-speed thrust.
-  const accelCurve = rawCurve.map((pt) => ({ ...pt }));
-  for (let i = accelCurve.length - 2; i >= 0; i--) {
-    if (accelCurve[i].count < 5 && accelCurve[i].maxLongG < accelCurve[i + 1].maxLongG) {
-      accelCurve[i].maxLongG = accelCurve[i + 1].maxLongG;
-    }
-  }
-  // Smooth & enforce non-increasing from low speed to top speed
-  for (let i = 1; i < accelCurve.length; i++) {
-    if (accelCurve[i].maxLongG > accelCurve[i - 1].maxLongG) {
-      // Blend toward physically consistent envelope instead of letting a high-speed GPS spike dominate
-      const avg = 0.5 * (accelCurve[i].maxLongG + accelCurve[i - 1].maxLongG);
-      accelCurve[i - 1].maxLongG = Math.max(accelCurve[i - 1].maxLongG, avg);
-      accelCurve[i].maxLongG = Math.min(accelCurve[i - 1].maxLongG, avg);
+    binCounts.set(midV, vals.length);
+    if (vals.length >= 4) {
+      // P96 outer hull of 0.35s-sustained full-throttle pulls matches P97 grip/brake outer hull
+      // so slow/warm-up laps never pull the fitted power curve below PB's proven straight acceleration.
+      const obsG = clamp(percentile(vals, 0.96), 0, 0.65);
+      fitBins.push({ vMs: midV / 3.6, aMs2: obsG * G_ACCEL, count: vals.length });
     }
   }
 
-  // Estimate effective Power-to-Mass (W/kg) from mid-speed acceleration points: P/m ≈ v * (a + a_drag)
-  const powerSamples: number[] = [];
-  const rollingDragMs2 = 0.18; // ~0.018 rolling resistance coeff * g
-  const aeroDragCoeff = 0.0016; // Cd*A / (2m) for outdoor kart + driver (~0.55 / 340)
-  for (const pt of accelCurve) {
-    if (pt.count >= 4 && pt.speedKmh >= 32 && pt.speedKmh <= topSpeedKmh * 0.92) {
-      const vMs = pt.speedKmh / 3.6;
-      const aNet = pt.maxLongG * G_ACCEL;
-      const aDrag = rollingDragMs2 + aeroDragCoeff * vMs * vMs;
-      powerSamples.push(vMs * (aNet + aDrag));
+  // Fit smooth physical Power-Drag equation directly to the straight-line outer hull:
+  //   a_net(v) = (P/m) / sqrt(v^2 + v_knee^2) - c_roll - c_aero * v^2
+  // Guarantees realistic concave curvature approaching peak speed and smooth asymptotic equilibrium v_term.
+  const rollingDragMs2 = 0.2; // ~0.02g tire rolling + chain/drivetrain resistance
+  const obsTopSpeedMs = topSpeedKmh / 3.6;
+  const cdPrior = clamp(0.0022 * Math.pow(22 / Math.max(12, obsTopSpeedMs), 2), 0.0003, 0.0048);
+  const minTermMs = obsTopSpeedMs * 1.022;
+  const maxTermMs = obsTopSpeedMs * 1.24;
+
+  let effectivePowerWPerKg = clamp(
+    obsTopSpeedMs * (rollingDragMs2 + cdPrior * obsTopSpeedMs * obsTopSpeedMs) * 1.12,
+    18,
+    260,
+  );
+  let powerKneeSpeedMs = clamp(obsTopSpeedMs * 0.42, 5, 16);
+  let aeroDragCoeff = cdPrior;
+
+  if (fitBins.length >= 3) {
+    const totalW = fitBins.reduce((acc, b) => acc + Math.sqrt(b.count), 0);
+    const lambdaCd = (0.14 * totalW) / Math.pow(Math.max(10, obsTopSpeedMs), 4);
+    const kneeCandidates = [4, 6, 8, 10, 12, 15, 18];
+    let bestErr = Infinity;
+
+    const evalFit = (pm: number, vk: number, cd: number) => {
+      let err = 0;
+      for (const b of fitBins) {
+        const pred = physicalStraightAccelMs2(pm, vk, rollingDragMs2, cd, b.vMs);
+        const diff = pred - b.aMs2;
+        err += Math.sqrt(b.count) * diff * diff;
+      }
+      return err / Math.max(1e-6, totalW);
+    };
+
+    const fitWithFixedTerm = (vk: number, targetTermMs: number) => {
+      // Enforce a_net(targetTermMs) = 0 => cd = (pm / sqrt(vt^2 + vk^2) - c0) / vt^2
+      // Substituting gives linear regression in pm alone:
+      //   a(v) + c0*(1 - (v/vt)^2) = pm * (1/sqrt(v^2+vk^2) - (v/vt)^2 / sqrt(vt^2+vk^2))
+      const vt2 = targetTermMs * targetTermMs;
+      const invRt = 1 / Math.sqrt(vt2 + vk * vk);
+      let num = 0;
+      let den = 0;
+      for (const b of fitBins) {
+        const w = Math.sqrt(b.count);
+        const r = (b.vMs * b.vMs) / vt2;
+        const phi = 1 / Math.sqrt(b.vMs * b.vMs + vk * vk) - r * invRt;
+        const y = b.aMs2 + rollingDragMs2 * (1 - r);
+        num += w * phi * y;
+        den += w * phi * phi;
+      }
+      const pm = clamp(den > 1e-9 ? num / den : effectivePowerWPerKg, 12, 340);
+      const cd = clamp((pm * invRt - rollingDragMs2) / vt2, 0.00022, 0.0068);
+      return { pm, cd };
+    };
+
+    for (const vk of kneeCandidates) {
+      let a11 = 0;
+      let a12 = 0;
+      let a22 = lambdaCd;
+      let b1 = 0;
+      let b2 = lambdaCd * cdPrior;
+      for (const bin of fitBins) {
+        const w = Math.sqrt(bin.count);
+        const phi1 = 1 / Math.sqrt(bin.vMs * bin.vMs + vk * vk);
+        const phi2 = -(bin.vMs * bin.vMs);
+        const y = bin.aMs2 + rollingDragMs2;
+        a11 += w * phi1 * phi1;
+        a12 += w * phi1 * phi2;
+        a22 += w * phi2 * phi2;
+        b1 += w * phi1 * y;
+        b2 += w * phi2 * y;
+      }
+      const det = a11 * a22 - a12 * a12;
+      if (Math.abs(det) < 1e-12) continue;
+      let pm = clamp((b1 * a22 - b2 * a12) / det, 12, 340);
+      let cd = clamp((a11 * b2 - a12 * b1) / det, 0.00022, 0.0068);
+
+      // Keep physical terminal speed consistent with what this vehicle actually reached
+      const vt = solveTerminalSpeedMs(pm, vk, rollingDragMs2, cd);
+      if (vt < minTermMs) {
+        const refit = fitWithFixedTerm(vk, minTermMs);
+        pm = refit.pm;
+        cd = refit.cd;
+      } else if (vt > maxTermMs) {
+        const refit = fitWithFixedTerm(vk, maxTermMs);
+        pm = refit.pm;
+        cd = refit.cd;
+      }
+
+      const mse = evalFit(pm, vk, cd);
+      if (mse < bestErr) {
+        bestErr = mse;
+        effectivePowerWPerKg = pm;
+        powerKneeSpeedMs = vk;
+        aeroDragCoeff = cd;
+      }
     }
   }
-  powerSamples.sort((a, b) => a - b);
-  const effectivePowerWPerKg =
-    powerSamples.length >= 2 ? clamp(percentile(powerSamples, 0.75), 15, 160) : 36;
+
+  const terminalSpeedKmh =
+    solveTerminalSpeedMs(effectivePowerWPerKg, powerKneeSpeedMs, rollingDragMs2, aeroDragCoeff) * 3.6;
+
+  // Populate clean display accelCurve directly from the fitted physical equation
+  const displayStep = Math.max(6, Math.round((topSpeedKmh - minBin) / 7));
+  const accelCurve: AccelPoint[] = [];
+  for (let v = Math.max(24, minBin + 4); v <= topSpeedKmh + 1; v += displayStep) {
+    const aG = Math.max(
+      0,
+      physicalStraightAccelMs2(
+        effectivePowerWPerKg,
+        powerKneeSpeedMs,
+        rollingDragMs2,
+        aeroDragCoeff,
+        v / 3.6,
+      ) / G_ACCEL,
+    );
+    let nearbyCount = 0;
+    for (const [midV, cnt] of binCounts.entries()) {
+      if (Math.abs(midV - v) <= displayStep * 0.6) nearbyCount += cnt;
+    }
+    accelCurve.push({ speedKmh: Math.round(v), maxLongG: aG, count: nearbyCount });
+  }
 
   // 4. Fit 2D G-G Friction Ellipse exponents directly from the sustained (ay, ax) scatter cloud
   const brakePairs: { uy: number; ux: number }[] = [];
@@ -414,9 +568,11 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     accelJerkLimitGps,
     lateralJerkLimitGps,
     effectivePowerWPerKg,
+    powerKneeSpeedMs,
     rollingDragMs2,
     aeroDragCoeff,
     topSpeedKmh,
+    terminalSpeedKmh,
     accelCurve,
     sampleCounts: {
       steadyCornerSamples: allLat.length,

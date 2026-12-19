@@ -457,8 +457,10 @@ export function solveFullLapOptimalLine(
 
   // 8. Unified TUMFTM calc_vel_profile Cyclic QSS Solver (with local asphalt grip awareness, zero double-damping)
   const model = session.vehicleModel;
+  // Non-binding safety ceiling above aerodynamic equilibrium v_term (straights taper asymptotically via a_net(v) -> 0)
   const topSpeedMs = Math.max(
-    model.topSpeedKmh / 3.6,
+    (model.terminalSpeedKmh * 1.08) / 3.6,
+    (model.topSpeedKmh * 1.12) / 3.6,
     ...aligned.map((p) => p.trackSpeedKmh / 3.6),
     18,
   );
@@ -535,11 +537,12 @@ export function solveFullLapOptimalLine(
         const dt = ds / Math.max(2, curV);
         const latUsedG = (curV * curV * Math.abs(signedK[i])) / G_ACCEL;
         const { accelG } = availableAccelG(model, curV * 3.6, latUsedG);
-        const limAccelG = Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt);
+        const limAccelG =
+          accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
         const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
         if (vFinal[next] > vNext) {
           vFinal[next] = vNext;
-          prevAccelG = limAccelG;
+          prevAccelG = Math.max(0, limAccelG);
         } else {
           prevAccelG = Math.max(0, (vFinal[next] * vFinal[next] - curV * curV) / (2 * ds * G_ACCEL));
         }

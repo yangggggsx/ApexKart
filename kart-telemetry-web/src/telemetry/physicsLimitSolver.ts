@@ -86,10 +86,12 @@ export function solvePhysicsLimitLap(params: {
     brakeJerkLimitGps: 3.8,
     accelJerkLimitGps: 2.8,
     lateralJerkLimitGps: 5.5,
-    effectivePowerWPerKg: 36,
-    rollingDragMs2: 0.18,
-    aeroDragCoeff: 0.0016,
+    effectivePowerWPerKg: 42,
+    powerKneeSpeedMs: 10,
+    rollingDragMs2: 0.2,
+    aeroDragCoeff: 0.0024,
     topSpeedKmh: sessionTopSpeedKmh,
+    terminalSpeedKmh: sessionTopSpeedKmh * 1.06,
     accelCurve: accelEnvelope.map((b) => ({ ...b, count: 10 })),
     sampleCounts: { steadyCornerSamples: 20, steadyBrakeSamples: 10, steadyAccelSamples: 20 },
     gripSource: '0.4s 稳态 P93',
@@ -118,8 +120,12 @@ export function solvePhysicsLimitLap(params: {
     }
   }
 
-  const vTopMs = Math.max(
-    model.topSpeedKmh / 3.6,
+  // Non-binding numerical safety ceiling well above aerodynamic equilibrium v_term.
+  // Straight-line top speed is governed purely by smooth asymptotic power-drag physics a_net(v) -> 0,
+  // NEVER by an artificial flat brick-wall clamp at observed PB max speed.
+  const vCeilingMs = Math.max(
+    (model.terminalSpeedKmh * 1.08) / 3.6,
+    (model.topSpeedKmh * 1.12) / 3.6,
     ...alignedPoints.map((p) => p.trackSpeedKmh / 3.6),
   );
 
@@ -127,12 +133,12 @@ export function solvePhysicsLimitLap(params: {
   const vCapMs = new Array<number>(n);
   for (let i = 0; i < n; i++) {
     const k = absK[i];
-    let vLat = vTopMs;
+    let vLat = vCeilingMs;
     if (k >= 0.0035) {
-      let vEst = Math.min(vTopMs, Math.sqrt((model.steadyLatGripG * G_ACCEL) / k));
+      let vEst = Math.min(vCeilingMs, Math.sqrt((model.steadyLatGripG * G_ACCEL) / k));
       for (let it = 0; it < 2; it++) {
         const gLat = lateralGripAtSpeed(model, vEst * 3.6);
-        vEst = Math.min(vTopMs, Math.max(4.5, Math.sqrt((gLat * G_ACCEL) / k)));
+        vEst = Math.min(vCeilingMs, Math.max(4.5, Math.sqrt((gLat * G_ACCEL) / k)));
       }
       vLat = vEst;
     }
@@ -140,31 +146,41 @@ export function solvePhysicsLimitLap(params: {
     const vTransfer =
       dKds[i] > 0.002
         ? Math.cbrt((model.lateralJerkLimitGps * G_ACCEL) / dKds[i])
-        : vTopMs;
+        : vCeilingMs;
     const pbObservedV = alignedPoints[i].trackSpeedKmh / 3.6;
-    vCapMs[i] = Math.min(vTopMs, Math.max(Math.min(vLat, vTransfer), pbObservedV));
+    vCapMs[i] = Math.min(vCeilingMs, Math.max(Math.min(vLat, vTransfer), pbObservedV));
   }
 
-  // Cyclic 2-pass Forward-Backward solver with strict Friction Ellipse + Jerk limits
+  const avgStepDs = Math.max(
+    0.2,
+    (alignedPoints[n - 1].pbDistance - alignedPoints[0].pbDistance) / Math.max(1, n - 1),
+  );
+
+  // Cyclic 2-pass Forward-Backward solver with strict Friction Ellipse + smooth Power-Drag + Jerk limits
   const vIdeal = vCapMs.slice();
+  let prevAccelG = Math.max(0, model.accelCurve[0]?.maxLongG ?? 0.2);
+  let prevBrakeG = 0;
   for (let pass = 0; pass < 2; pass++) {
-    // Forward pass: engine power-drag curve intersected with tire traction ellipse + throttle pickup jerk limit
-    let prevAccelG = 0;
+    // Forward pass: smooth power-drag acceleration intersected with tire traction ellipse + jerk limit
     for (let i = 0; i < n; i++) {
       const next = (i + 1) % n;
-      const ds = next === 0 ? 0 : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
+      const ds =
+        next === 0
+          ? avgStepDs
+          : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
       if (ds <= 0) continue;
       const curV = vIdeal[i];
       const curKmh = curV * 3.6;
       const dt = ds / Math.max(2, curV);
       const latUsedG = (curV * curV * absK[i]) / G_ACCEL;
       const { accelG } = availableAccelG(model, curKmh, latUsedG);
-      // Enforce physical throttle-pickup / weight-transfer slew rate
-      const limitedAccelG = Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt);
+      // Enforce physical throttle-pickup slew rate on positive acceleration; allow natural aero-drag bleed if accelG < 0
+      const limitedAccelG =
+        accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
       const vNextMax = Math.sqrt(Math.max(1, curV * curV + 2 * limitedAccelG * G_ACCEL * ds));
       if (vIdeal[next] > vNextMax) {
         vIdeal[next] = vNextMax;
-        prevAccelG = limitedAccelG;
+        prevAccelG = Math.max(0, limitedAccelG);
       } else {
         const actualAccelG = Math.max(0, (vIdeal[next] * vIdeal[next] - curV * curV) / (2 * ds * G_ACCEL));
         prevAccelG = actualAccelG;
@@ -172,10 +188,12 @@ export function solvePhysicsLimitLap(params: {
     }
 
     // Backward pass: coupled trail-braking allocation strictly on the Friction Ellipse + brake-release jerk limit
-    let prevBrakeG = 0;
     for (let i = n - 1; i >= 0; i--) {
       const next = (i + 1) % n;
-      const ds = next === 0 ? 0 : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
+      const ds =
+        next === 0
+          ? avgStepDs
+          : Math.max(0, alignedPoints[next].pbDistance - alignedPoints[i].pbDistance);
       if (ds <= 0) continue;
       const nextV = vIdeal[next];
       const nextKmh = nextV * 3.6;

@@ -6,7 +6,7 @@ import { currentLapAt, videoLaps } from '../src/telemetry/videoTimeline';
 import { parseVbo } from '../src/telemetry/vboParser';
 import { processSessionPhysics } from '../src/telemetry/physics';
 import { splitLaps } from '../src/telemetry/lapEngine';
-import { availableAccelG, availableBrakeG } from '../src/telemetry/vehicleDynamics';
+import { availableAccelG, availableBrakeG, engineAccelAtSpeedG } from '../src/telemetry/vehicleDynamics';
 import { SIM_LAP_NUMBER } from '../src/telemetry/types';
 import { run, sample, csv, circle, scale } from './helpers';
 
@@ -208,4 +208,33 @@ it('identifies a physically monotonic vehicle dynamics model with strict frictio
   const cornerAccelSat = availableAccelG(vm, 55, lat55).accelG;
   expect(cornerAccel95).toBeLessThan(pureAccel);
   expect(cornerAccelSat).toBeLessThan(pureAccel * 0.5);
+
+  // Smooth asymptotic power-drag longitudinal physics:
+  // 1) Strictly decreasing straight acceleration that smoothly reaches 0 at terminalSpeedKmh (no artificial positive floor)
+  // 2) Negative net acceleration (aero drag bleed) above terminalSpeedKmh
+  // 3) No artificial dead-flat top-speed plateau on the simulated straight speed trace
+  expect(vm.terminalSpeedKmh).toBeGreaterThan(vm.topSpeedKmh);
+  const aLow = engineAccelAtSpeedG(vm, 30);
+  const aMid = engineAccelAtSpeedG(vm, 55);
+  const aHigh = engineAccelAtSpeedG(vm, vm.topSpeedKmh);
+  const aTerm = engineAccelAtSpeedG(vm, vm.terminalSpeedKmh);
+  const aOver = engineAccelAtSpeedG(vm, vm.terminalSpeedKmh * 1.05);
+  expect(aLow).toBeGreaterThan(aMid);
+  expect(aMid).toBeGreaterThan(aHigh);
+  expect(Math.abs(aTerm)).toBeLessThan(0.002);
+  expect(aOver).toBeLessThan(0);
+
+  let maxFlatRun = 0;
+  let curFlatRun = 0;
+  for (let i = 1; i < base.alignedPoints.length; i++) {
+    const prev = base.alignedPoints[i - 1].idealSpeedKmh;
+    const cur = base.alignedPoints[i].idealSpeedKmh;
+    if (cur >= vm.topSpeedKmh * 0.96 && Math.abs(cur - prev) < 0.005) {
+      curFlatRun++;
+      if (curFlatRun > maxFlatRun) maxFlatRun = curFlatRun;
+    } else {
+      curFlatRun = 0;
+    }
+  }
+  expect(maxFlatRun).toBeLessThan(6);
 });

@@ -518,7 +518,8 @@ function solveGeometricAiLine(
   const model = session.vehicleModel;
   const G_ACCEL = 9.80665;
   const topSpeedMs = Math.max(
-    model.topSpeedKmh / 3.6,
+    (model.terminalSpeedKmh * 1.08) / 3.6,
+    (model.topSpeedKmh * 1.12) / 3.6,
     bestRealLap.points[0].speedKmh / 3.6,
     18,
   );
@@ -551,11 +552,12 @@ function solveGeometricAiLine(
     const dt = ds / Math.max(2, curV);
     const latUsedG = (curV * curV) / Math.max(3, localRadii[i - 1]) / G_ACCEL;
     const { accelG } = availableAccelG(model, curV * 3.6, latUsedG);
-    const limAccelG = Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt);
-    const vNext = Math.sqrt(curV * curV + 2 * limAccelG * G_ACCEL * ds);
+    const limAccelG =
+      accelG >= 0 ? Math.min(accelG, prevAccelG + model.accelJerkLimitGps * dt) : accelG;
+    const vNext = Math.sqrt(Math.max(1, curV * curV + 2 * limAccelG * G_ACCEL * ds));
     if (vFwd[i] > vNext) {
       vFwd[i] = vNext;
-      prevAccelG = limAccelG;
+      prevAccelG = Math.max(0, limAccelG);
     } else {
       prevAccelG = Math.max(0, (vFwd[i] * vFwd[i] - curV * curV) / (2 * ds * G_ACCEL));
     }

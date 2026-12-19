@@ -1836,9 +1836,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 <strong className="text-rose-400">{vm.pureBrakeLimitG.toFixed(2)} g</strong>
               </div>
               <div className="vm-card">
-                <small>实测有效推重比 / 极速</small>
+                <small>实测推重比 / 气动极速</small>
                 <strong className="text-emerald-400">
-                  {vm.effectivePowerWPerKg.toFixed(0)} W/kg · {vm.topSpeedKmh.toFixed(0)}
+                  {vm.effectivePowerWPerKg.toFixed(0)} W/kg · {vm.terminalSpeedKmh.toFixed(1)} km/h
                 </strong>
               </div>
               <div className="vm-card">
