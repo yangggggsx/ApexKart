@@ -20,7 +20,7 @@ it('checks GPX times before deriving GPS speed', () => {
   expect(() => parseGpx(gpx.replace(/<time>.*?<\/time>/, ''), 'broken.gpx')).toThrow(/时间戳/);
 });
 
-it('mounts on home hub, enters sample workspace, switches reference, opens AI coach, then recovers from an incomplete import', async () => {
+it('mounts directly on workbench, switches reference, opens AI coach and profile, then recovers from an incomplete import', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const el = document.createElement('div');
@@ -34,9 +34,7 @@ it('mounts on home hub, enters sample workspace, switches reference, opens AI co
   };
   try {
     await act(async () => root.render(<App />));
-    // Starts on Home Hub
-    expect(el.textContent).toContain('APEXKART 训练中心');
-    await clickText('体验示例场次');
+    // Starts directly on Workbench
     expect(el.textContent).toContain('本场有效圈 5/5');
     expect(el.textContent).toContain('PB L3');
     expect(el.textContent).toContain('模拟圈速');
@@ -45,9 +43,12 @@ it('mounts on home hub, enters sample workspace, switches reference, opens AI co
     expect(el.textContent).toContain('本场 PB 与拼接差 0.10s');
     await clickText('AI 赛车教练');
     expect(el.textContent).toContain('AI 走线对比演示');
+    await clickText('个人中心');
+    expect(el.textContent).toContain('车手档案');
+    await clickText('返回工作台');
 
-    // Open unified upload modal and submit an incomplete log
-    await clickText('上传新场次');
+    // Open VBO replacement modal and submit an incomplete log
+    await clickText('更换 VBO');
     const logInput = el.querySelector<HTMLInputElement>('dialog.upload-modal input[accept*=".vbo"]')!;
     const file = csv(201, (i) => [i / 10, i, 0, 36]);
     Object.defineProperty(logInput, 'files', {
@@ -86,10 +87,6 @@ it('reads stored geometry, protects an existing name and deletes only the chosen
     expect(() => saveTrack(track)).toThrow(/同名/);
     expect(readTracks()[0]).toEqual(track);
     await act(async () => root.render(<App />));
-    const sampleBtn = Array.from(el.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('体验示例场次'),
-    )!;
-    await act(async () => sampleBtn.click());
     await click('弯道分析');
     const end = el.querySelector<HTMLSelectElement>('[aria-label="结束弯"]')!;
     await act(async () => {
