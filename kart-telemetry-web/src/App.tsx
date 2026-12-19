@@ -576,6 +576,10 @@ export default function App() {
                   setRegion(range);
                   setActiveTab('video');
                 }}
+                onCoach={(cornerId) => {
+                  setCoachTurn(cornerId);
+                  setActiveTab('coach');
+                }}
                 apply={applyTrack}
                 onFocus={handleSelectCornerFromCoaching}
               />

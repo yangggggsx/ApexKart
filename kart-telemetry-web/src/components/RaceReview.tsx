@@ -1,5 +1,15 @@
 import { useState } from 'react';
-import { ArrowUpRight, ChartNoAxesCombined, Flag, Gauge, MapPinned, Timer } from 'lucide-react';
+import {
+  ArrowUpRight,
+  BrainCircuit,
+  ChartNoAxesCombined,
+  Flag,
+  Gauge,
+  Grid3X3,
+  MapPinned,
+  Play,
+  Timer,
+} from 'lucide-react';
 import { combination, type RaceReview as Results } from '../telemetry/raceReview';
 import type { SessionAnalytics } from '../telemetry/types';
 import type { TrackModel } from '../telemetry/trackModel';
@@ -11,12 +21,16 @@ type Props = {
   onTarget: (n: number) => void;
   onFocus: (id: string) => void;
   onCompare: (region: { start: number; end: number; name: string }) => void;
+  onCoach?: (cornerId: string) => void;
   apply: (t?: TrackModel) => void;
 };
+
+type SubView = 'corners' | 'matrix' | 'track';
+
 const signed = (n: number, precision = 3) => (n >= 0 ? '+' : '') + n.toFixed(precision);
 const tone = (n: number) =>
   Math.abs(n) < 0.0005 ? 'text-slate-300' : n > 0 ? 'text-rose-400' : 'text-emerald-400';
-const distance = (n: number | null) => (n === null ? '未恢复' : n.toFixed(1) + ' m');
+
 type Row = Results['turns'][number];
 
 function Series({
@@ -41,7 +55,7 @@ function Series({
             <th>对比 Δt</th>
             <th>最佳用时</th>
             <th>平均损失</th>
-            <th>标准差 σ</th>
+            <th>波动 σ</th>
             {rows[0]?.times.map((t) => (
               <th key={t.lapNumber}>L{t.lapNumber}</th>
             ))}
@@ -75,8 +89,8 @@ function Series({
                     style={{
                       backgroundColor:
                         loss < 1e-7
-                          ? '#10b98121'
-                          : 'rgba(251,146,60,' + (0.04 + 0.29 * Math.sqrt(loss / max)) + ')',
+                          ? 'rgba(52, 211, 153, 0.14)'
+                          : 'rgba(245, 158, 11,' + (0.04 + 0.3 * Math.sqrt(loss / max)) + ')',
                     }}
                     className={loss < 1e-7 ? 'text-emerald-300' : ''}
                   >
@@ -92,66 +106,78 @@ function Series({
   );
 }
 
-function Trace({
+function SpeedStrip({
   trace,
   entry,
   minimum,
+  idealMin,
 }: {
   trace: Row['trace'];
   entry: [number, number];
   minimum?: [number, number];
+  idealMin?: number;
 }) {
-  const rows: [string, [number, number]][] = [['入口', entry]];
-  if (minimum) rows.push(['最低', minimum]);
+  const points: { label: string; ref: number; target: number; afterExit?: number }[] = [
+    { label: '入口', ref: entry[0], target: entry[1] },
+  ];
+  if (minimum) points.push({ label: '弯心最低', ref: minimum[0], target: minimum[1] });
+  trace.forEach((p, i) => {
+    if (!p) return;
+    points.push({
+      label: i === 0 ? '出口' : `+${i * 30}m`,
+      ref: p.ref,
+      target: p.target,
+      afterExit: i > 0 ? p.afterExit : undefined,
+    });
+  });
+
+  const maxSpeed = Math.max(40, ...points.flatMap((p) => [p.ref, p.target]), idealMin ?? 0);
+
   return (
-    <div className="overflow-x-auto">
-      <table>
-        <thead>
-          <tr>
-            <th>测点</th>
-            <th>基准</th>
-            <th>目标</th>
-            <th>Δ km/h</th>
-            <th>出口后 Δt</th>
-            <th>入口起 Δt</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(([label, [r, t]]) => (
-            <tr key={label}>
-              <td>{label}</td>
-              <td className="text-sky-300">{r.toFixed(1)}</td>
-              <td className="text-amber-300">{t.toFixed(1)}</td>
-              <td className={tone(r - t)}>{signed(t - r, 1)}</td>
-              <td>—</td>
-              <td>{label === '入口' ? '0.000' : '—'}</td>
-            </tr>
-          ))}
-          {trace.map((p, i) => (
-            <tr key={i}>
-              <td>
-                {i ? '+' + i * 30 + ' m' : '出口'}
-                {p?.includesNext && <span className="text-amber-300"> *</span>}
-              </td>
-              {p ? (
-                <>
-                  <td className="text-sky-300">{p.ref.toFixed(1)}</td>
-                  <td className="text-amber-300">{p.target.toFixed(1)}</td>
-                  <td className={tone(p.ref - p.target)}>{signed(p.target - p.ref, 1)}</td>
-                  <td className={tone(p.afterExit)}>{signed(p.afterExit)}</td>
-                  <td className={tone(p.net)}>{signed(p.net)}</td>
-                </>
-              ) : (
-                <td colSpan={5}>超出本圈，未拼接下一圈</td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="mt-2">
-        速度单位 km/h，时间单位秒。
-        {trace.some((p) => p?.includesNext) && ' * 已进入下一弯，包含后续操作的影响。'}
-      </p>
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between text-xs text-slate-400">
+        <span className="font-medium text-slate-200">速度阶梯对比（km/h）</span>
+        <div className="flex items-center gap-3">
+          <span className="text-sky-300">● 基准圈</span>
+          <span className="text-amber-300">● 分析圈</span>
+          {idealMin !== undefined && (
+            <span className="text-emerald-300">模拟最低 {idealMin.toFixed(1)}</span>
+          )}
+        </div>
+      </div>
+      <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+        {points.map((pt) => {
+          const diff = pt.target - pt.ref;
+          return (
+            <div key={pt.label} className="grid grid-cols-[64px_1fr_82px] items-center gap-2.5 text-xs">
+              <span className="text-slate-300">{pt.label}</span>
+              <div className="space-y-1">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80">
+                  <div
+                    className="h-full rounded-full bg-sky-400/90"
+                    style={{ width: `${(pt.ref / maxSpeed) * 100}%` }}
+                  />
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800/80">
+                  <div
+                    className="h-full rounded-full bg-amber-400"
+                    style={{ width: `${(pt.target / maxSpeed) * 100}%` }}
+                  />
+                </div>
+              </div>
+              <div className="text-right font-mono">
+                <div className="text-slate-100">{pt.target.toFixed(1)}</div>
+                <div className={'text-[11px] ' + tone(-diff)}>
+                  {signed(diff, 1)}
+                  {pt.afterExit !== undefined && (
+                    <span className="ml-1 text-slate-400">({signed(pt.afterExit, 2)}s)</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -161,33 +187,29 @@ function Evidence({ session: s }: { session: SessionAnalytics }) {
   return (
     <details className="race-panel">
       <summary className="cursor-pointer font-medium">
-        物理模型依据 · 数据支持度 {e.level}　
-        <span className="text-slate-400">查看参数来源和限制</span>
+        物理模型依据 · 数据支持度 {e.level}
+        <span className="ml-2 text-xs font-normal text-slate-400">展开查看估算参数</span>
       </summary>
       <div className="race-grid mt-4">
-        <div className="space-y-3">
+        <div className="space-y-2 text-xs">
           <h3>
             <Gauge size={16} />
             本场估算参数
           </h3>
           <div>
-            横向 {s.sessionGripLimitG.toFixed(2)} g · {s.gripSource} · {e.gripCount} 个有效样本
+            横向 {s.sessionGripLimitG.toFixed(2)} g · {s.gripSource}（{e.gripCount} 样本）
           </div>
           <div>
-            制动 {s.sessionBrakeLimitG.toFixed(2)} g · {s.brakeSource} · {e.brakeCount} 个有效样本
+            制动 {s.sessionBrakeLimitG.toFixed(2)} g · {s.brakeSource}（{e.brakeCount} 样本）
           </div>
           <div>
-            直道加速 · {e.observed} / {e.bins.length} 个速度区间有足够样本
+            直道加速 · {e.observed} / {e.bins.length} 个速度区间有实测样本
           </div>
           {e.reasons.map((r) => (
             <p className="text-amber-300" key={r}>
-              {r}
+              · {r}
             </p>
           ))}
-          <p>
-            支持度综合采样质量、圈数、经验值使用情况和模拟结果进行分级。它衡量输入数据的覆盖程度，不能当作概率或可兑现的提速幅度。GPS
-            无法独立验证轮胎或踏板极限。
-          </p>
         </div>
         <div className="overflow-x-auto">
           <table>
@@ -207,10 +229,7 @@ function Evidence({ session: s }: { session: SessionAnalytics }) {
                   </td>
                   <td>{b.count}</td>
                   <td>{b.maxLongG.toFixed(3)}</td>
-                  <td>
-                    {b.count >= 5 ? 'P95' : '经验曲线'}
-                    {b.maxLongG === 0.05 ? ' · 下限' : ''}
-                  </td>
+                  <td>{b.count >= 5 ? 'P95' : '经验曲线'}</td>
                 </tr>
               ))}
             </tbody>
@@ -221,36 +240,81 @@ function Evidence({ session: s }: { session: SessionAnalytics }) {
   );
 }
 
-export function RaceReview({ session: s, onRef, onTarget, onFocus, onCompare, apply }: Props) {
+export function RaceReview({
+  session: s,
+  onRef,
+  onTarget,
+  onFocus,
+  onCompare,
+  onCoach,
+  apply,
+}: Props) {
   const { turns, sectors, splitsByLap } = s.review;
+  const [subView, setSubView] = useState<SubView>('corners');
   const [first, setFirst] = useState(0);
   const [last, setLast] = useState(0);
-  const [editing, setEditing] = useState(false);
   const [sectorView, setSectorView] = useState(false);
   const [notice, setNotice] = useState('');
+
   const current = turns[first];
+  const cornerMeta = s.corners[first];
   const chain = current && combination(s.review, s.alignedPoints, first, last);
   const joined = first !== last;
-  const most = (key: 'meanLoss' | 'sigma') =>
-    turns.reduce((i, c, k) => ((c[key] ?? 0) > (turns[i][key] ?? 0) ? k : i), 0);
+
   const choose = (i: number) => {
     setFirst(i);
     setLast(i);
   };
+
   const local = s.laps.filter((l) => l.isValidFlyingLap && l.sessionTag === 'current');
   const valid = s.laps.filter((l) => l.isValidFlyingLap);
-  const comparable = s.targetLapNumber !== s.referenceLapNumber;
   const sectorBest = sectors.reduce((sum, r) => sum + r.best.seconds, 0);
   const active = s.trackResidualM !== null;
   const amount = current ? Math.max(0.001, ...current.phases.map(Math.abs)) : 1;
+
+  const rankedTurns = turns
+    .map((t, idx) => ({
+      idx,
+      t,
+      potential: s.corners[idx]?.physicsPotentialSec ?? 0,
+    }))
+    .sort((a, b) => Math.max(b.t.delta, b.potential) - Math.max(a.t.delta, a.potential));
+
   return (
     <div className="race space-y-3">
-      <div className="race-panel race-head">
-        <div className="flex flex-wrap items-center gap-3">
-          <h3>
-            <ChartNoAxesCombined size={17} />
-            专业分析
-          </h3>
+      {/* Compact Header with Clear Sub-view Switcher */}
+      <div className="studio-switcher">
+        <div className="segmented-tabs" role="tablist" aria-label="分析视角">
+          <button
+            role="tab"
+            aria-selected={subView === 'corners'}
+            aria-pressed={subView === 'corners'}
+            onClick={() => setSubView('corners')}
+          >
+            <ChartNoAxesCombined size={14} />
+            弯道诊断
+          </button>
+          <button
+            role="tab"
+            aria-selected={subView === 'matrix'}
+            aria-pressed={subView === 'matrix'}
+            onClick={() => setSubView('matrix')}
+          >
+            <Grid3X3 size={14} />
+            多圈一致性
+          </button>
+          <button
+            role="tab"
+            aria-selected={subView === 'track'}
+            aria-pressed={subView === 'track'}
+            onClick={() => setSubView('track')}
+          >
+            <MapPinned size={14} />
+            赛道模板
+          </button>
+        </div>
+
+        <div className="duel-row">
           <select
             aria-label="分析基准圈"
             value={s.referenceLapNumber}
@@ -274,48 +338,75 @@ export function RaceReview({ session: s, onRef, onTarget, onFocus, onCompare, ap
             ))}
           </select>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-slate-300">
-            {active
-              ? s.track.name + ' · P95 ' + s.trackResidualM!.toFixed(1) + ' m'
-              : '自动识别 · ' + turns.length + ' 弯'}
-          </span>
-          <button
-            aria-pressed={editing}
-            onClick={() => {
-              setEditing(!editing);
-              setNotice('');
-            }}
-          >
-            <MapPinned size={14} />
-            {editing ? '返回分析' : '赛道模板'}
-          </button>
-        </div>
       </div>
-      {notice && <p role="status">{notice}</p>}
-      {editing ? (
-        <TrackEditor
-          track={s.track}
-          active={active}
-          apply={(t) => {
-            apply(t);
-            choose(0);
-            setEditing(false);
-            setNotice(t ? '已应用模板 · ' + t.name : '已恢复自动识别');
-          }}
-        />
-      ) : (
+
+      {notice && (
+        <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
+          {notice}
+        </div>
+      )}
+
+      {subView === 'track' && (
+        <div className="space-y-3">
+          <TrackEditor
+            track={s.track}
+            active={active}
+            apply={(t) => {
+              apply(t);
+              choose(0);
+              setSubView('corners');
+              setNotice(t ? '已应用赛道模板 · ' + t.name : '已恢复自动识别');
+            }}
+          />
+          <Evidence session={s} />
+        </div>
+      )}
+
+      {subView === 'matrix' && (
+        <section className="race-panel space-y-3">
+          <div className="race-head">
+            <h3>多圈一致性热力表 · {splitsByLap.length} 个有效圈</h3>
+            <div className="flex gap-2">
+              {turns.length > 0 && (
+                <button aria-pressed={!sectorView} onClick={() => setSectorView(false)}>
+                  按弯道
+                </button>
+              )}
+              <button
+                aria-pressed={sectorView || !turns.length}
+                onClick={() => setSectorView(true)}
+              >
+                按分段（拼接 {sectorBest.toFixed(3)}s）
+              </button>
+            </div>
+          </div>
+          {sectorView || !turns.length ? (
+            <Series rows={sectors} />
+          ) : (
+            <Series
+              rows={turns}
+              selected={first}
+              choose={(i) => {
+                choose(i);
+                setSubView('corners');
+              }}
+            />
+          )}
+        </section>
+      )}
+
+      {subView === 'corners' && (
         <>
-          {!comparable && <p>当前为同圈对比，时间差为零。仍可查看本场多圈表现。</p>}
           {current && chain ? (
             <div className="race-grid">
-              <div className="race-panel">
+              {/* Left: Track Map + Visual Corner Loss Ranking */}
+              <div className="race-panel space-y-3">
                 <div className="race-head">
                   <h3>
                     <Flag size={15} />
-                    分析范围
+                    赛道弯道选择
                   </h3>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <select
                       aria-label="起始弯"
                       value={first}
@@ -323,11 +414,11 @@ export function RaceReview({ session: s, onRef, onTarget, onFocus, onCompare, ap
                     >
                       {turns.map((t, i) => (
                         <option value={i} key={t.id}>
-                          {t.name}
+                          {t.id}
                         </option>
                       ))}
                     </select>
-                    <span>至</span>
+                    <span className="text-xs text-slate-400">至</span>
                     <select
                       aria-label="结束弯"
                       value={last}
@@ -344,65 +435,49 @@ export function RaceReview({ session: s, onRef, onTarget, onFocus, onCompare, ap
                     </select>
                   </div>
                 </div>
+
                 <TrackSketch track={s.track} start={chain.start} end={chain.end} select={choose} />
-                <div className="flex flex-wrap justify-center gap-1">
-                  {turns.map((t, i) => (
-                    <button
-                      key={t.id}
-                      onClick={() => choose(i)}
-                      aria-pressed={i >= first && i <= last}
-                    >
-                      {t.id}
-                    </button>
-                  ))}
-                </div>
-                <p className="my-2 text-center">
-                  选一个起始弯，再用「至」组合连续弯。蓝点为分段线。
-                </p>
-                {local.length >= 3 ? (
-                  <div className="race-head">
-                    <button onClick={() => choose(most('meanLoss'))}>
-                      平均损失最大 · {turns[most('meanLoss')].id}
-                    </button>
-                    <button onClick={() => choose(most('sigma'))}>
-                      波动最大 · {turns[most('sigma')].id}
-                    </button>
-                  </div>
-                ) : (
-                  <p>不足 3 个有效圈，暂不排序训练重点。</p>
-                )}
-                <div className="mt-4 border-t border-slate-800 pt-3">
-                  <div className="race-head">
-                    <span>本场逐圈 · 相对{joined ? '弯组' : '该弯'}最佳</span>
-                    <span className="font-mono text-slate-300">
-                      σ {chain.sigma === null ? '—' : chain.sigma.toFixed(3) + ' s'}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {chain.times.map((t) => (
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-slate-400">按丢秒 / 潜力排序（点击切换）</div>
+                  <div className="grid gap-1.5">
+                    {rankedTurns.slice(0, 5).map(({ idx, t, potential }) => (
                       <button
-                        key={t.lapNumber}
-                        onClick={() => onTarget(t.lapNumber)}
-                        aria-pressed={s.targetLapNumber === t.lapNumber}
-                        title={'设为目标圈 · ' + t.seconds.toFixed(3) + ' s'}
+                        key={t.id}
+                        className="coach-rank"
+                        aria-pressed={idx >= first && idx <= last}
+                        onClick={() => choose(idx)}
                       >
-                        L{t.lapNumber}{' '}
-                        {t.lapNumber === chain.best.lapNumber
-                          ? '最佳'
-                          : signed(t.seconds - chain.best.seconds)}
+                        <b>{t.name}</b>
+                        <div className="flex items-center gap-3 font-mono text-xs">
+                          <span className={tone(t.delta)}>Δ {signed(t.delta, 2)}s</span>
+                          {potential > 0.02 && (
+                            <span className="text-emerald-300">可追 {potential.toFixed(2)}s</span>
+                          )}
+                        </div>
                       </button>
                     ))}
                   </div>
                 </div>
               </div>
-              <div className="race-panel space-y-3">
+
+              {/* Right: Clean Visual Diagnostic Card */}
+              <div className="race-panel space-y-4">
                 <div className="race-head">
                   <h3>
                     <Timer size={16} />
-                    {joined ? current.id + ' – ' + turns[last].id + ' 连续弯' : current.name} ·{' '}
-                    {chain.start.toFixed(1)}–{chain.end.toFixed(1)} m
+                    {joined ? current.id + ' – ' + turns[last].id + ' 连续弯' : current.name}
+                    <span className="ml-1 text-xs font-normal text-slate-400">
+                      {chain.start.toFixed(0)}–{chain.end.toFixed(0)} m
+                    </span>
                   </h3>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {onCoach && (
+                      <button className="race-primary" onClick={() => onCoach(current.id)}>
+                        <BrainCircuit size={14} />
+                        AI 走线模拟
+                      </button>
+                    )}
                     <button
                       onClick={() =>
                         onCompare({
@@ -412,57 +487,63 @@ export function RaceReview({ session: s, onRef, onTarget, onFocus, onCompare, ap
                         })
                       }
                     >
-                      对比视频
+                      <Play size={13} />
+                      视频对比
                     </button>
                     <button onClick={() => onFocus(current.id)}>
-                      {joined ? '首弯波形' : '查看波形'} <ArrowUpRight size={14} />
+                      波形
+                      <ArrowUpRight size={13} />
                     </button>
                   </div>
                 </div>
+
                 <div className="race-metrics">
                   <div>
-                    目标减基准<strong className={tone(chain.delta)}>{signed(chain.delta)} s</strong>
+                    对比时间差
+                    <strong className={tone(chain.delta)}>{signed(chain.delta)} s</strong>
                   </div>
                   <div>
-                    基准用时<strong className="text-sky-300">{chain.ref.toFixed(3)} s</strong>
+                    模拟可追潜力
+                    <strong className="text-emerald-300">
+                      {joined ? '—' : `-${(cornerMeta?.physicsPotentialSec ?? 0).toFixed(2)} s`}
+                    </strong>
                   </div>
                   <div>
-                    目标用时<strong className="text-amber-300">{chain.target.toFixed(3)} s</strong>
+                    横向抓地利用
+                    <strong className="text-sky-300">
+                      {joined ? '—' : `${cornerMeta?.gripUtilizationPct ?? 0}%`}
+                    </strong>
                   </div>
                   <div>
                     本场最佳 · L{chain.best.lapNumber}
-                    <strong className="text-emerald-300">{chain.best.seconds.toFixed(3)} s</strong>
+                    <strong className="text-amber-300">{chain.best.seconds.toFixed(3)} s</strong>
                   </div>
                 </div>
+
                 {joined ? (
-                  <div>
-                    <div className="flex flex-wrap gap-2">
-                      {turns.slice(first, last + 1).map((t) => (
-                        <span key={t.id} className={tone(t.delta)}>
-                          {t.id} {signed(t.delta)} s
-                        </span>
-                      ))}
-                      <span className={tone(chain.connection)}>
-                        连接段 {signed(chain.connection)} s
+                  <div className="flex flex-wrap gap-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3 text-xs">
+                    {turns.slice(first, last + 1).map((t) => (
+                      <span key={t.id} className={tone(t.delta)}>
+                        {t.id} {signed(t.delta)}s
                       </span>
-                    </div>
-                    <p className="mt-2">
-                      整组用时包含弯间直道。最佳用时来自同一圈。
-                      {current.delta * chain.delta < 0
-                        ? '首弯和整组的得失方向相反，建议对照末弯出口与后续表现。'
-                        : ''}
-                    </p>
+                    ))}
+                    <span className={tone(chain.connection)}>
+                      连接段 {signed(chain.connection)}s
+                    </span>
                   </div>
                 ) : (
-                  <div>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-slate-200">
+                      入弯 / 弯心 / 出弯 时间得失（负值更快）
+                    </div>
                     {current.phases.map((d, i) => (
-                      <div key={i} className="flex items-center gap-3 py-1">
-                        <span>{['入弯', '弯中', '出弯'][i]}</span>
-                        <div className="relative h-2 flex-1 rounded-sm bg-slate-800">
-                          <div className="absolute left-1/2 top-[-3px] h-3.5 w-px bg-slate-500" />
+                      <div key={i} className="flex items-center gap-3 py-0.5 text-xs">
+                        <span className="w-9 text-slate-300">{['入弯', '弯中', '出弯'][i]}</span>
+                        <div className="relative h-2 flex-1 rounded-full bg-slate-800">
+                          <div className="absolute left-1/2 top-[-2px] h-3 w-px bg-slate-500" />
                           <div
                             className={
-                              'absolute h-full rounded-sm ' +
+                              'absolute h-full rounded-full ' +
                               (d > 0 ? 'bg-rose-400' : 'bg-emerald-400')
                             }
                             style={{
@@ -471,18 +552,15 @@ export function RaceReview({ session: s, onRef, onTarget, onFocus, onCompare, ap
                             }}
                           />
                         </div>
-                        <span className={'w-20 text-right font-mono ' + tone(d)}>
+                        <span className={'w-16 text-right font-mono ' + tone(d)}>
                           {signed(d)} s
                         </span>
                       </div>
                     ))}
-                    <p className="mt-1">
-                      负值更快，正值更慢。弯中按弯心附近 {current.before.toFixed(1)}–
-                      {current.after.toFixed(1)} m 划分。
-                    </p>
                   </div>
                 )}
-                <Trace
+
+                <SpeedStrip
                   trace={chain.trace}
                   entry={[s.corners[first].refEntrySpeedKmh, s.corners[first].targetEntrySpeedKmh]}
                   minimum={
@@ -490,54 +568,39 @@ export function RaceReview({ session: s, onRef, onTarget, onFocus, onCompare, ap
                       ? undefined
                       : [s.corners[first].refMinSpeedKmh, s.corners[first].targetMinSpeedKmh]
                   }
+                  idealMin={joined ? undefined : cornerMeta?.idealMinSpeedKmh}
                 />
-                {!joined && (
-                  <p>
-                    从最低速恢复到 {current.threshold.toFixed(1)} km/h（基准入口的 95%） · 基准{' '}
-                    {distance(current.refRecovery)} / 目标 {distance(current.targetRecovery)}
-                    。截至下一弯或终点。
-                  </p>
-                )}
+
+                {/* Per-lap quick selector for this turn */}
+                <div className="border-t border-slate-800 pt-3">
+                  <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
+                    <span>点击单圈切换目标圈</span>
+                    <span className="font-mono">
+                      σ {chain.sigma === null ? '—' : chain.sigma.toFixed(3) + ' s'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {chain.times.map((t) => (
+                      <button
+                        key={t.lapNumber}
+                        onClick={() => onTarget(t.lapNumber)}
+                        aria-pressed={s.targetLapNumber === t.lapNumber}
+                      >
+                        L{t.lapNumber}{' '}
+                        {t.lapNumber === chain.best.lapNumber
+                          ? '最佳'
+                          : signed(t.seconds - chain.best.seconds, 2)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           ) : (
-            <p>未识别独立弯道，可在赛道模板中添加弯道，或查看分段成绩。</p>
+            <section className="race-panel text-center">
+              <p>未识别独立弯道，可切换到「赛道模板」手动标记弯道。</p>
+            </section>
           )}
-          <section className="race-panel space-y-3">
-            <div className="race-head">
-              <h3>多圈一致性 · {splitsByLap.length} 个本场有效圈</h3>
-              <div className="flex gap-2">
-                {turns.length > 0 && (
-                  <button aria-pressed={!sectorView} onClick={() => setSectorView(false)}>
-                    按弯道
-                  </button>
-                )}
-                <button
-                  aria-pressed={sectorView || !turns.length}
-                  onClick={() => setSectorView(true)}
-                >
-                  按分段
-                </button>
-              </div>
-            </div>
-            {sectorView || !turns.length ? (
-              <>
-                <p>
-                  按计时分段拼接 {sectorBest.toFixed(3)} s ·
-                  每段首尾相接，覆盖全圈。分段点可在赛道模板调整。
-                </p>
-                <Series rows={sectors} />
-              </>
-            ) : (
-              <Series rows={turns} choose={choose} selected={first} />
-            )}
-            <p>
-              单位为秒。对比 Δt
-              为当前目标减基准。各圈着色值和平均损失均相对该行本场最佳，橙色越深表示损失越大。σ
-              为区段用时样本标准差，单圈不计算。
-            </p>
-          </section>
-          <Evidence session={s} />
         </>
       )}
     </div>
