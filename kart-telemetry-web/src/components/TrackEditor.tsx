@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { Save, Trash2, MapPin } from 'lucide-react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { MapPin, MousePointerClick, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import {
+  aiRefineTurnOnCenterline,
   readTracks,
   saveTrack,
   trackKey,
@@ -9,92 +10,286 @@ import {
   type Turn,
 } from '../telemetry/trackModel';
 
+type HandleKind = 'entryS' | 'apexS' | 'exitS';
+
 export function TrackSketch({
   track,
   start,
   end,
   select,
   marker,
+  activeTurn,
+  addingMode = false,
+  onDragHandle,
+  onAddDragFinish,
 }: {
   track: TrackModel;
   start: number;
   end: number;
   select?: (i: number) => void;
   marker?: number;
+  activeTurn?: Turn;
+  addingMode?: boolean;
+  onDragHandle?: (kind: HandleKind, s: number) => void;
+  onAddDragFinish?: (startS: number, endS: number) => void;
 }) {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [draggingHandle, setDraggingHandle] = useState<HandleKind | null>(null);
+  const [addDrag, setAddDrag] = useState<{ startS: number; endS: number } | null>(null);
+
   const line = track.centerline;
-  const xs = line.map((p) => p.x),
-    ys = line.map((p) => -p.y);
-  const x = Math.min(...xs),
-    y = Math.min(...ys);
-  const w = Math.max(10, Math.max(...xs) - x),
-    h = Math.max(10, Math.max(...ys) - y);
+  const xs = line.map((p) => p.x);
+  const ys = line.map((p) => -p.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  const w = Math.max(10, Math.max(...xs) - x);
+  const h = Math.max(10, Math.max(...ys) - y);
   const scale = Math.max(w / 365, h / 210);
   const unit = (a: number) => a / scale;
+  const vbX = -26;
+  const vbY = -26;
+  const vbW = unit(w) + 52;
+  const vbH = unit(h) + 52;
+
   const position = (s: number) =>
     line[Math.max(0, Math.min(line.length - 1, Math.round(s * 2)))] ?? line[0];
+
   const path = (from: number, to: number) =>
     line
       .filter((p) => p.s >= from && p.s <= to)
       .map((p) => unit(p.x - x) + ',' + unit(-p.y - y))
       .join(' ');
+
+  // Project client pointer coordinates onto the nearest station on centerline (0.5m grid)
+  const pointerToStationS = (e: ReactPointerEvent<SVGSVGElement>, nearS?: number): number | null => {
+    const svg = svgRef.current;
+    if (!svg || line.length === 0) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    // Account for SVG preserveAspectRatio="xMidYMid meet"
+    const sRatio = Math.min(rect.width / vbW, rect.height / vbH);
+    const drawnW = vbW * sRatio;
+    const drawnH = vbH * sRatio;
+    const offX = (rect.width - drawnW) * 0.5;
+    const offY = (rect.height - drawnH) * 0.5;
+    const svgX = vbX + (e.clientX - rect.left - offX) / sRatio;
+    const svgY = vbY + (e.clientY - rect.top - offY) / sRatio;
+    const wx = x + svgX * scale;
+    const wy = -(y + svgY * scale);
+
+    let bestS = line[0].s;
+    let bestScore = Infinity;
+    for (let i = 0; i < line.length; i++) {
+      const p = line[i];
+      const d2 = (p.x - wx) ** 2 + (p.y - wy) ** 2;
+      // When dragging an existing handle near a crossover/tight hairpin, add tiny locality bias
+      const bias = nearS !== undefined ? Math.min(400, Math.abs(p.s - nearS)) * 0.04 : 0;
+      const score = d2 + bias;
+      if (score < bestScore) {
+        bestScore = score;
+        bestS = p.s;
+      }
+    }
+    return bestS;
+  };
+
+  const handleSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (!addingMode) return;
+    const s = pointerToStationS(e);
+    if (s === null) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setAddDrag({ startS: s, endS: s });
+  };
+
+  const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (draggingHandle && onDragHandle && activeTurn) {
+      const s = pointerToStationS(e, activeTurn[draggingHandle]);
+      if (s !== null) onDragHandle(draggingHandle, s);
+      return;
+    }
+    if (addingMode && addDrag) {
+      const s = pointerToStationS(e, addDrag.endS);
+      if (s !== null) setAddDrag((prev) => (prev ? { ...prev, endS: s } : null));
+    }
+  };
+
+  const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (draggingHandle) {
+      setDraggingHandle(null);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    if (addingMode && addDrag) {
+      const finished = addDrag;
+      setAddDrag(null);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      onAddDragFinish?.(finished.startS, finished.endS);
+    }
+  };
+
+  const previewStart = addDrag ? Math.min(addDrag.startS, addDrag.endS) : null;
+  const previewEnd = addDrag ? Math.max(addDrag.startS, addDrag.endS) : null;
+
   return (
     <svg
-      viewBox={[-24, -24, unit(w) + 48, unit(h) + 48].join(' ')}
+      ref={svgRef}
+      viewBox={[vbX, vbY, vbW, vbH].join(' ')}
       role="img"
       aria-label="赛道及当前分析范围"
-      className="h-56 w-full"
+      className="h-64 w-full select-none"
+      style={{
+        cursor: addingMode ? 'crosshair' : draggingHandle ? 'grabbing' : 'default',
+        touchAction: 'none',
+      }}
+      onPointerDown={handleSvgPointerDown}
+      onPointerMove={handleSvgPointerMove}
+      onPointerUp={handleSvgPointerUp}
+      onPointerCancel={handleSvgPointerUp}
     >
       <g strokeLinejoin="round" strokeLinecap="round" fill="none">
-        <polyline points={path(0, Infinity)} stroke="#34455e" strokeWidth={9} />
-        <polyline points={path(0, Infinity)} stroke="#92a2ba" strokeWidth={1.5} />
-        <polyline points={path(start, end)} stroke="#efb164" strokeWidth={5} />
+        <polyline points={path(0, Infinity)} stroke="#27272a" strokeWidth={10} />
+        <polyline points={path(0, Infinity)} stroke="#71717a" strokeWidth={1.5} />
+        {!addDrag && end > start && (
+          <polyline points={path(start, end)} stroke="#f59e0b" strokeWidth={5.5} />
+        )}
+        {previewStart !== null && previewEnd !== null && previewEnd > previewStart && (
+          <polyline
+            points={path(previewStart, previewEnd)}
+            stroke="#38bdf8"
+            strokeWidth={6}
+            strokeOpacity={0.9}
+          />
+        )}
       </g>
+
       {track.splits.map((s, i) => {
         const p = position(s);
         return (
           <rect
             key={i}
-            x={unit(p.x - x) - 4}
-            y={unit(-p.y - y) - 4}
-            width="8"
-            height="8"
+            x={unit(p.x - x) - 3.5}
+            y={unit(-p.y - y) - 3.5}
+            width="7"
+            height="7"
             fill="#7cb9ec"
             stroke="#020617"
           />
         );
       })}
+
+      {/* Existing turn badges */}
       {track.turns.map((c, i) => {
         const p = position(c.apexS);
-        const active = c.apexS >= start && c.apexS <= end;
+        const active = c.apexS >= start && c.apexS <= end && (!activeTurn || c.id === activeTurn.id);
         return (
           <g
             key={c.id}
-            onClick={() => select?.(i)}
-            className={select ? 'cursor-pointer' : ''}
+            onClick={(e) => {
+              if (addingMode) return;
+              e.stopPropagation();
+              select?.(i);
+            }}
+            className={select && !addingMode ? 'cursor-pointer' : ''}
             transform={'translate(' + unit(p.x - x) + ' ' + unit(-p.y - y) + ')'}
           >
             <title>{c.name}</title>
             <circle
-              r="10.5"
-              stroke={active ? '#efb164' : '#64748b'}
-              fill={active ? '#efb164' : '#0f172a'}
+              r={active ? 10 : 9}
+              stroke={active ? '#f59e0b' : '#52525b'}
+              fill={active ? '#f59e0b' : '#111114'}
+              opacity={addingMode ? 0.55 : 1}
             />
             <text
               textAnchor="middle"
               y="3.5"
-              fontSize="10"
+              fontSize="9.5"
               fontWeight="700"
-              fill={active ? '#0f172a' : '#e2e8f0'}
+              fill={active ? '#000000' : '#d4d4d8'}
             >
               {c.id}
             </text>
           </g>
         );
       })}
+
+      {/* Draggable Entry / Apex / Exit handles for the currently selected turn */}
+      {activeTurn && onDragHandle && !addingMode && (
+        <>
+          {(
+            [
+              { kind: 'entryS' as const, label: '入', color: '#34d399', s: activeTurn.entryS },
+              { kind: 'apexS' as const, label: '心', color: '#f59e0b', s: activeTurn.apexS },
+              { kind: 'exitS' as const, label: '出', color: '#38bdf8', s: activeTurn.exitS },
+            ] as const
+          ).map((hItem) => {
+            const p = position(hItem.s);
+            const isDragging = draggingHandle === hItem.kind;
+            return (
+              <g
+                key={hItem.kind}
+                transform={'translate(' + unit(p.x - x) + ' ' + unit(-p.y - y) + ')'}
+                style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  svgRef.current?.setPointerCapture(e.pointerId);
+                  setDraggingHandle(hItem.kind);
+                }}
+              >
+                <title>{`拖动调整${hItem.label === '入' ? '入口' : hItem.label === '心' ? '弯心' : '出口'}位置（${hItem.s.toFixed(1)} m）`}</title>
+                <circle
+                  r={isDragging ? 11.5 : 9.5}
+                  fill={hItem.color}
+                  stroke="#000000"
+                  strokeWidth={2}
+                />
+                <text
+                  textAnchor="middle"
+                  y="3.3"
+                  fontSize="8.5"
+                  fontWeight="800"
+                  fill="#000000"
+                >
+                  {hItem.label}
+                </text>
+              </g>
+            );
+          })}
+        </>
+      )}
+
+      {/* Dragging new corner start/end markers */}
+      {addDrag && (
+        <>
+          {[addDrag.startS, addDrag.endS].map((s, idx) => {
+            const p = position(s);
+            return (
+              <circle
+                key={idx}
+                cx={unit(p.x - x)}
+                cy={unit(-p.y - y)}
+                r="6"
+                fill="#38bdf8"
+                stroke="#000000"
+                strokeWidth="2"
+              />
+            );
+          })}
+        </>
+      )}
+
+      {/* Start/Finish flag */}
       <g transform={'translate(' + unit(line[0].x - x) + ' ' + unit(-line[0].y - y) + ')'}>
         <path d="M0 4 V-16 H13 V-6 H0" fill="#f8fafc" stroke="white" strokeWidth="1.5" />
       </g>
+
       {marker !== undefined && (
         <circle
           cx={unit(position(marker).x - x)}
@@ -157,8 +352,17 @@ export function TrackEditor({
   const [name, setName] = useState(active ? track.name + ' 副本' : '');
   const [splitText, setSplitText] = useState(track.splits.join(', '));
   const [index, setIndex] = useState(0);
+  const [addingMode, setAddingMode] = useState(false);
   const [message, setMessage] = useState('');
   const [deleting, setDeleting] = useState('');
+
+  useEffect(() => {
+    setDraft(track);
+    setSplitText(track.splits.join(', '));
+    setIndex(0);
+    setAddingMode(false);
+  }, [track]);
+
   const turn = draft.turns[index];
   const length = track.centerline.at(-1)!.s;
   const splits = splitText.trim()
@@ -168,11 +372,107 @@ export function TrackEditor({
         .map(Number)
     : [];
   const next = { ...draft, name: name.trim() || draft.name, splits };
+
   const update = (patch: Partial<Turn>) =>
     setDraft({
       ...draft,
       turns: draft.turns.map((c, i) => (i === index ? rename(c, i, patch) : c)),
     });
+
+  // Bounds of the currently selected turn so dragging never overlaps adjacent turns
+  const prevExitBound = index > 0 ? draft.turns[index - 1].exitS : 0;
+  const nextEntryBound = index + 1 < draft.turns.length ? draft.turns[index + 1].entryS : length;
+
+  const handleDragTurnMarker = (kind: HandleKind, rawS: number) => {
+    if (!turn) return;
+    const s = Math.round(rawS * 2) / 2;
+    if (kind === 'entryS') {
+      const entryS = Math.max(prevExitBound, Math.min(turn.exitS - 3, s));
+      const apexS = Math.max(entryS + 0.5, Math.min(turn.exitS - 0.5, turn.apexS));
+      update({ entryS, apexS });
+    } else if (kind === 'exitS') {
+      const exitS = Math.min(nextEntryBound, Math.max(turn.entryS + 3, s));
+      const apexS = Math.max(turn.entryS + 0.5, Math.min(exitS - 0.5, turn.apexS));
+      update({ exitS, apexS });
+    } else {
+      const apexS = Math.max(turn.entryS + 0.5, Math.min(turn.exitS - 0.5, s));
+      update({ apexS });
+    }
+  };
+
+  // One-click AI refinement on the currently selected turn (after rough manual dragging)
+  const handleAiRefineCurrent = () => {
+    if (!turn) return;
+    const refined = aiRefineTurnOnCenterline(
+      draft.centerline,
+      turn.entryS,
+      turn.exitS,
+      prevExitBound,
+      nextEntryBound,
+    );
+    const dirLabel =
+      refined.direction === 'left' ? '左弯' : refined.direction === 'right' ? '右弯' : 'S弯';
+    update({
+      entryS: refined.entryS,
+      apexS: refined.apexS,
+      exitS: refined.exitS,
+      direction: refined.direction,
+    });
+    setMessage(
+      `AI 已辅助精修 ${turn.id}（${dirLabel} · 入口 ${refined.entryS.toFixed(1)}m / 弯心 ${refined.apexS.toFixed(1)}m / 出口 ${refined.exitS.toFixed(1)}m${refined.peakRadiusM < 200 ? ` · 最小半径 ${refined.peakRadiusM.toFixed(1)}m` : ''}）`,
+    );
+  };
+
+  // Drag roughly on the track sketch -> AI identifies exact turn boundaries, apex & direction
+  const handleAddByDrag = (startS: number, endS: number) => {
+    const lo = Math.min(startS, endS);
+    const hi = Math.max(startS, endS);
+    const mid = (lo + hi) * 0.5;
+
+    // Find the free non-overlapping corridor containing `mid` (or nearest free gap)
+    const sorted = [...draft.turns].sort((a, b) => a.entryS - b.entryS);
+    let insertIdx = sorted.findIndex((t) => t.entryS > mid);
+    if (insertIdx === -1) insertIdx = sorted.length;
+
+    // If the user clicked inside an existing turn, gently inform them instead of overlapping
+    const containingIdx = sorted.findIndex((t) => mid >= t.entryS && mid <= t.exitS);
+    if (containingIdx >= 0 && hi - lo < 4) {
+      setIndex(containingIdx);
+      setAddingMode(false);
+      setMessage(
+        `该位置已在 ${sorted[containingIdx].id} 范围内，已自动选中该弯——可直接拖动「入 / 心 / 出」圆点或点「AI 辅助识别本弯」。`,
+      );
+      return;
+    }
+
+    const minBound = insertIdx > 0 ? sorted[insertIdx - 1].exitS : 0;
+    const maxBound = insertIdx < sorted.length ? sorted[insertIdx].entryS : length;
+    if (maxBound - minBound < 3.5) {
+      setMessage('该处与相邻弯道空隙不足 3.5 m，请先拖动缩小相邻弯的「入 / 出」圆点后再添加。');
+      return;
+    }
+
+    const refined = aiRefineTurnOnCenterline(draft.centerline, lo, hi, minBound, maxBound);
+    const dirLabel =
+      refined.direction === 'left' ? '左弯' : refined.direction === 'right' ? '右弯' : 'S弯';
+    const nextTurns = [...sorted];
+    nextTurns.splice(insertIdx, 0, {
+      id: '',
+      name: '',
+      entryS: refined.entryS,
+      apexS: refined.apexS,
+      exitS: refined.exitS,
+      direction: refined.direction,
+    });
+    const renumbered = nextTurns.map((t, k) => rename(t, k));
+    setDraft({ ...draft, turns: renumbered });
+    setIndex(insertIdx);
+    setAddingMode(false);
+    setMessage(
+      `AI 已根据你的拖选范围识别出 ${renumbered[insertIdx].id} ${dirLabel}（${refined.entryS.toFixed(1)}–${refined.exitS.toFixed(1)} m，弯心 ${refined.apexS.toFixed(1)} m），可继续拖动圆点微调后保存。`,
+    );
+  };
+
   const submit = (save: boolean) => {
     try {
       if (save && !name.trim()) throw new Error('请填写模板名称。');
@@ -187,70 +487,84 @@ export function TrackEditor({
       setMessage(e instanceof Error ? e.message : '无法保存模板。');
     }
   };
-  const add = () => {
-    try {
-      validateTrack(draft);
-    } catch {
-      setMessage('请先补全现有弯道名称和位置。');
-      return;
-    }
-    const ends = [0, ...draft.turns.map((c) => c.exitS)];
-    const spaces = ends
-      .map((s, i) => ({ s, i, gap: (draft.turns[i]?.entryS ?? length) - s }))
-      .sort((a, b) => b.gap - a.gap);
-    const { s, i, gap } = spaces[0];
-    if (gap < 5) {
-      setMessage('请先缩短现有弯段，留出 5 m 以上的空位。');
-      return;
-    }
-    const turns = [...draft.turns];
-    const mid = Math.round((s + gap / 2) * 2) / 2;
-    const span = Math.min(12, Math.floor(gap / 2));
-    turns.splice(i, 0, {
-      id: '',
-      name: '新弯道',
-      entryS: mid - span,
-      apexS: mid,
-      exitS: mid + span,
-      direction: 'left',
-    });
-    setDraft({ ...draft, turns: turns.map((t, k) => rename(t, k)) });
-    setIndex(i);
-  };
+
   const remove = () => {
     const turns = draft.turns.filter((_, i) => i !== index).map((c, i) => rename(c, i));
     setDraft({ ...draft, turns });
-    setIndex(0);
+    setIndex(Math.max(0, Math.min(index, turns.length - 1)));
   };
+
   return (
     <section className="race-panel">
       <div className="race-head">
         <h3>
           <MapPin size={16} />
-          赛道模板
+          赛道模板 · 人机协同弯道标定
         </h3>
-        <button onClick={() => apply()}>恢复自动识别</button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className={addingMode ? 'race-primary' : ''}
+            aria-pressed={addingMode}
+            onClick={() => {
+              setAddingMode((v) => !v);
+              setMessage(
+                !addingMode
+                  ? '请在左侧赛道图上按住鼠标大概拖过要新增的弯道（或直接点击弯心），松手后 AI 将自动识别弯型与起止点。'
+                  : '',
+              );
+            }}
+          >
+            <Plus size={14} />
+            {addingMode ? '取消拖选添加' : '拖选添加弯道 (AI辅助)'}
+          </button>
+          <button type="button" onClick={() => apply()}>
+            恢复自动识别
+          </button>
+        </div>
       </div>
+
       <div className="race-grid mt-4">
-        <div>
+        <div className="space-y-2">
+          {addingMode ? (
+            <div className="flex items-center gap-2 rounded border border-sky-500/40 bg-sky-950/30 px-2.5 py-1.5 text-xs text-sky-200">
+              <MousePointerClick size={14} className="shrink-0 text-sky-400" />
+              <span>按住鼠标在赛道图上从入弯大概拖到出弯（或单点弯心），松手后 AI 自动精修边界与弯型</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-400">
+              <span>直接拖动赛道图上的圆点调整当前弯：</span>
+              <span className="text-emerald-400">● 绿 = 入口</span>
+              <span className="text-amber-400">● 橙 = 弯心</span>
+              <span className="text-sky-400">● 蓝 = 出口</span>
+            </div>
+          )}
+
           <TrackSketch
             track={{ ...draft, splits: splits.filter(Number.isFinite) }}
             start={turn?.entryS ?? 0}
             end={turn?.exitS ?? 0}
-            select={setIndex}
+            select={(i) => {
+              setAddingMode(false);
+              setIndex(i);
+            }}
+            activeTurn={turn}
+            addingMode={addingMode}
+            onDragHandle={handleDragTurnMarker}
+            onAddDragFinish={handleAddByDrag}
           />
-          <p>
-            白旗为起终点，蓝点为分段线。距离轴长 {length.toFixed(1)} m，路径取自 {track.lapCount}{' '}
-            个有效圈。更改计时线请返回走线工作台。
+          <p className="text-xs text-neutral-500">
+            白旗为起终点，蓝方块为分段线 · 全长 {length.toFixed(1)} m（取自 {track.lapCount} 圈中位线）。
           </p>
         </div>
+
         <div className="space-y-3">
           <div className="flex flex-wrap gap-2">
             <label className="flex-1">
               模板名
               <input
                 maxLength={60}
-                placeholder="例如 俱乐部赛道 · 顺时针"
+                placeholder="例如 汉江湾 · 顺时针"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
@@ -263,16 +577,33 @@ export function TrackEditor({
           <div className="race-head">
             <div className="flex flex-wrap gap-1">
               {draft.turns.map((c, i) => (
-                <button key={c.id} aria-pressed={i === index} onClick={() => setIndex(i)}>
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={!addingMode && i === index}
+                  onClick={() => {
+                    setAddingMode(false);
+                    setIndex(i);
+                  }}
+                >
                   {c.id}
                 </button>
               ))}
-              <button onClick={add}>＋ 添加弯道</button>
             </div>
             {turn && (
-              <button aria-label="删除当前弯道" onClick={remove}>
-                <Trash2 size={14} />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAiRefineCurrent}
+                  title="根据你当前大致拖好的范围，用 AI 曲率算法自动校准弯型、精确弯心与入出弯边界"
+                >
+                  <Sparkles size={13} className="text-amber-400" />
+                  AI 辅助识别本弯
+                </button>
+                <button type="button" aria-label="删除当前弯道" onClick={remove}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
             )}
           </div>
           {turn && (
@@ -315,57 +646,61 @@ export function TrackEditor({
               </div>
             </>
           )}
-          <p>
-            弯道位置按 0.5 m
-            网格设置。应用后整场按新边界重算。模板保存在当前浏览器，含赛道坐标，不含原始日志。
-          </p>
           <div className="race-head">
-            <button onClick={() => submit(false)}>仅应用到本场</button>
-            <button className="race-primary" onClick={() => submit(true)}>
+            <button type="button" onClick={() => submit(false)}>
+              仅应用到本场
+            </button>
+            <button type="button" className="race-primary" onClick={() => submit(true)}>
               <Save size={14} />
               保存并应用
             </button>
           </div>
           {(message || error) && (
-            <div role="status" className="text-amber-300">
+            <div role="status" className="text-xs text-amber-300">
               {message || error}
             </div>
           )}
         </div>
       </div>
-      <div className="mt-4 border-t border-slate-800 pt-3">
-        <h3>本机模板 · {list.length}</h3>
-        {list.map((t) => (
-          <div key={t.name} className="race-head mt-3">
-            <span>
-              {t.name} · {Math.round(t.centerline.at(-1)!.s)} m · {t.turns.length} 弯
-            </span>
-            <div className="flex gap-2">
-              <button onClick={() => apply(t)}>加载模板</button>
-              <button
-                onClick={() => {
-                  if (deleting !== t.name) {
-                    setDeleting(t.name);
-                    return;
-                  }
-                  try {
-                    localStorage.setItem(
-                      trackKey,
-                      JSON.stringify(readTracks().filter((m) => m.name !== t.name)),
-                    );
-                    setList(library());
-                    setDeleting('');
-                  } catch {
-                    setMessage('无法删除模板。');
-                  }
-                }}
-              >
-                {deleting === t.name ? '确认删除' : '删除'}
-              </button>
+
+      {list.length > 0 && (
+        <div className="mt-4 border-t border-slate-800 pt-3">
+          <h3>本机模板 · {list.length}</h3>
+          {list.map((t) => (
+            <div key={t.name} className="race-head mt-3">
+              <span>
+                {t.name} · {Math.round(t.centerline.at(-1)!.s)} m · {t.turns.length} 弯
+              </span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => apply(t)}>
+                  加载模板
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (deleting !== t.name) {
+                      setDeleting(t.name);
+                      return;
+                    }
+                    try {
+                      localStorage.setItem(
+                        trackKey,
+                        JSON.stringify(readTracks().filter((m) => m.name !== t.name)),
+                      );
+                      setList(library());
+                      setDeleting('');
+                    } catch {
+                      setMessage('无法删除模板。');
+                    }
+                  }}
+                >
+                  {deleting === t.name ? '确认删除' : '删除'}
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

@@ -25,6 +25,7 @@ import {
 import { detectWallsFromImageBuffer } from '../src/telemetry/satelliteWallDetector';
 import { solveFullLapOptimalLine } from '../src/telemetry/fullLapLineSolver';
 import { buildSessionStabilityReport } from '../src/telemetry/stabilityDiagnostics';
+import { aiRefineTurnOnCenterline } from '../src/telemetry/trackModel';
 import { run, sample } from './helpers';
 
 const s = run(),
@@ -423,5 +424,26 @@ describe('leave-one-out learning and retest isolation', () => {
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevLS });
     }
+  });
+  it('AI-refines a user rough-dragged turn on the centerline with valid direction, apex, and bounds', () => {
+    const t0 = s.track.turns[0];
+    const maxLen = s.track.centerline.at(-1)!.s;
+    const minBound = 0;
+    const maxBound = s.track.turns[1]?.entryS ?? maxLen;
+    // Simulate a rough sloppy drag slightly shifted from the true corner
+    const refined = aiRefineTurnOnCenterline(
+      s.track.centerline,
+      Math.max(minBound, t0.entryS - 4),
+      Math.min(maxBound, t0.exitS + 5),
+      minBound,
+      maxBound,
+    );
+    expect(refined.entryS).toBeGreaterThanOrEqual(minBound);
+    expect(refined.exitS).toBeLessThanOrEqual(maxBound);
+    expect(refined.entryS).toBeLessThan(refined.apexS);
+    expect(refined.apexS).toBeLessThan(refined.exitS);
+    expect(refined.exitS - refined.entryS).toBeGreaterThanOrEqual(3);
+    expect(Math.abs(refined.apexS - t0.apexS)).toBeLessThan(20);
+    expect(['left', 'right', 'chicane']).toContain(refined.direction);
   });
 });

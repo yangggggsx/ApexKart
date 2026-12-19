@@ -2105,13 +2105,14 @@ footer {
   min-height: 0;
 }
 
-/* Multi-Lap AI Stability Matrix & Cross-Curve Diagnostic Cockpit */
+/* Multi-Lap AI Stability Matrix & Cross-Curve Diagnostic Cockpit (Single-Screen Zero-Scroll) */
 .stab-cockpit {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 338px;
+  grid-template-columns: minmax(0, 1fr) 326px;
   gap: var(--gap);
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   background: #000000;
 }
 @media (max-width: 1120px) {
@@ -2120,6 +2121,7 @@ footer {
   }
   .stab-cockpit {
     grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
   }
 }
 .stab-main {
@@ -2128,27 +2130,64 @@ footer {
   gap: var(--gap);
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 .stab-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 9px 14px;
+  gap: 10px;
+  padding: 6px 12px;
   background: var(--surface);
   flex-shrink: 0;
 }
+.stab-corner-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.stab-corner-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 2px;
+  background: #141418;
+  border: 1px solid #24242a;
+  color: #d4d4d8;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.stab-corner-pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.stab-corner-pill:hover {
+  background: #1f1f25;
+  color: #ffffff;
+}
+.stab-corner-pill.is-active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.72);
+  color: #fbbf24;
+}
 .stab-matrix-panel {
   background: var(--surface);
-  flex: 1;
-  min-height: 180px;
+  flex: 0 1 auto;
+  max-height: 52%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 .stab-matrix-scroll {
   overflow: auto;
-  flex: 1;
   min-height: 0;
   scrollbar-width: thin;
   scrollbar-color: #2c2c32 #0c0c0e;
@@ -2156,7 +2195,7 @@ footer {
 .stab-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 11px;
 }
 .stab-table th {
   position: sticky;
@@ -2166,12 +2205,12 @@ footer {
   color: var(--muted);
   font-weight: 600;
   text-align: left;
-  padding: 7px 9px;
+  padding: 5px 6px;
   border-bottom: 1px solid #1d1d22;
   white-space: nowrap;
 }
 .stab-table td {
-  padding: 6px 9px;
+  padding: 4px 6px;
   border-bottom: 1px solid #151519;
   cursor: pointer;
 }
@@ -2186,8 +2225,9 @@ footer {
 }
 .stab-cell {
   text-align: center;
-  font-size: 11px;
-  min-width: 52px;
+  font-size: 10.5px;
+  min-width: 38px;
+  padding: 4px 4px !important;
   transition: outline 0.12s ease;
 }
 .stab-cell.is-cell-active {
@@ -2196,8 +2236,8 @@ footer {
 }
 .stab-tag {
   display: inline-block;
-  padding: 2px 6px;
-  font-size: 10.5px;
+  padding: 1px 5px;
+  font-size: 10px;
   font-weight: 600;
   border-radius: 2px;
 }
@@ -2223,76 +2263,105 @@ footer {
 }
 .stab-chart-panel {
   background: var(--surface);
-  padding: 10px 14px 8px;
-  flex-shrink: 0;
+  padding: 8px 12px 6px;
+  flex: 1 1 0;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.stab-chart-canvas {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
 }
 .stab-chart-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
+  flex-shrink: 0;
 }
 .stab-chart-readout {
-  height: 24px;
+  height: 22px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  font-size: 11.5px;
+  gap: 12px;
+  font-size: 11px;
   color: #d4d4d8;
   border-top: 1px solid #18181c;
   margin-top: 2px;
-  padding-top: 4px;
+  padding-top: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
 }
 .stab-rail {
   background: var(--surface);
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 .stab-rail-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 8px;
+  padding-bottom: 6px;
   border-bottom: 1px solid #19191d;
+  flex-shrink: 0;
 }
 .stab-kpi-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
 }
 .stab-kpi {
   background: #121215;
-  padding: 7px 9px;
+  padding: 5px 8px;
 }
 .stab-kpi small {
   display: block;
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--muted);
-  margin-bottom: 2px;
+  margin-bottom: 1px;
 }
 .stab-kpi strong {
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .stab-causes-scroll {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   padding-right: 2px;
   scrollbar-width: thin;
   scrollbar-color: #2c2c32 #0c0c0e;
 }
+.stab-cause-card {
+  padding: 7px 9px !important;
+}
+.stab-cause-card h4 {
+  font-size: 12px !important;
+  margin: 2px 0 !important;
+}
+.stab-cause-card p {
+  font-size: 11px !important;
+  line-height: 1.38 !important;
+}
 .stab-rail-actions {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
+  gap: 5px;
+  padding-top: 6px;
   border-top: 1px solid #19191d;
+  flex-shrink: 0;
 }
 .stab-rail-actions button {
   display: inline-flex;
