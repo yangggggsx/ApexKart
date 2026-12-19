@@ -1682,3 +1682,26 @@ footer {
   color: #0b0e14;
   font-weight: 600;
 }
+.quality-warn-pill {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a !important;
+  font-size: 12px;
+  font-weight: 500;
+}
+.session-switcher {
+  height: 32px;
+  max-width: 240px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--edge);
+  background: var(--surface-2);
+  color: #e2e8f0;
+  padding: 0 10px;
+  font-size: 12px;
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileCode2, Film, Play, Sparkles, Upload, X } from 'lucide-react';
+import { FileCode2, Film, Play, Upload, X } from 'lucide-react';
 
 export type UnifiedUploadPayload = {
   logFile: File;
@@ -12,14 +12,13 @@ type Props = {
   open: boolean;
   onClose: () => void;
   onSubmit: (payload: UnifiedUploadPayload) => Promise<void>;
-  onTrySample: () => void;
 };
 
 const isVideoFile = (f: File) =>
   f.type?.startsWith('video/') || /\.(mov|m4v|mp4|webm|avi|mkv)$/i.test(f.name);
 const isLogFile = (f: File) => /\.(vbo|csv|gpx|txt)$/i.test(f.name);
 
-export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
+export function ImportModal({ open, onClose, onSubmit }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [logFile, setLogFile] = useState<File | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
@@ -59,7 +58,7 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
         if (!videoFile) setVideoFile(f);
         else setSecondVideoFile(f);
       } else {
-        setError(`不支持的文件类型：${f.name}（请上传 .vbo/.csv/.gpx 或 .mp4/.mov）`);
+        setError(`不支持的文件：${f.name}`);
       }
     }
   };
@@ -88,7 +87,7 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
     <dialog
       ref={dialog}
       className="upload-modal"
-      aria-label="上传新场次数据"
+      aria-label="更换 VBO 或上传录像"
       onCancel={(e) => {
         e.preventDefault();
         if (!busy) onClose();
@@ -99,12 +98,7 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
     >
       <div className="upload-modal-body">
         <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-white">上传新场次</h2>
-            <p className="text-xs text-slate-400">
-              一次性导入遥测日志与车载录像，自动归档并进入分析
-            </p>
-          </div>
+          <h2 className="text-base font-bold text-white">更换 VBO / 上传录像</h2>
           <button
             type="button"
             className="icon-btn"
@@ -116,7 +110,6 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
           </button>
         </div>
 
-        {/* Unified drop zone */}
         <div
           className={'upload-dropzone' + (dragging ? ' is-dragging' : '')}
           onDragOver={(e) => {
@@ -131,21 +124,17 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
           }}
         >
           <Upload size={22} className="text-amber-400" />
-          <p className="text-sm font-medium text-slate-200">
-            将 VBO / CSV / GPX 和 MP4 / MOV 一起拖到这里
-          </p>
-          <span className="text-xs text-slate-400">支持同时拖入日志文件与车载视频，本地离线处理</span>
+          <p className="text-sm font-medium text-slate-200">拖入 VBO 日志与车载视频</p>
         </div>
 
-        {/* Two clean file pickers */}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={'upload-slot' + (logFile ? ' is-filled' : '')}>
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
               <FileCode2 size={15} className="text-sky-400" />
-              <span>遥测日志（必选）</span>
+              <span>VBO / CSV / GPX（必选）</span>
             </div>
             <div className="truncate text-xs text-slate-400">
-              {logFile ? logFile.name : '点击选择 .vbo / .csv / .gpx'}
+              {logFile ? logFile.name : '点击选择日志文件'}
             </div>
             <input
               type="file"
@@ -169,7 +158,7 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
                 ? secondVideoFile
                   ? `${videoFile.name} + 1 段`
                   : videoFile.name
-                : '点击选择 .mp4 / .mov（支持多选）'}
+                : '点击选择 MP4 / MOV'}
             </div>
             <input
               type="file"
@@ -187,8 +176,8 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
         {videoFile && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900/70 px-3 py-2 text-xs text-slate-300">
             <span className="truncate">
-              已选视频：{videoFile.name}
-              {secondVideoFile ? ` / ${secondVideoFile.name}` : '（整场录像）'}
+              已选：{videoFile.name}
+              {secondVideoFile ? ` / ${secondVideoFile.name}` : ''}
             </span>
             <button
               type="button"
@@ -198,56 +187,45 @@ export function ImportModal({ open, onClose, onSubmit, onTrySample }: Props) {
                 setSecondVideoFile(null);
               }}
             >
-              清除视频
+              清除
             </button>
           </div>
         )}
 
         <label className="grid gap-1.5 text-xs text-slate-300">
-          <span>场次备注（可选）</span>
+          <span>备注（可选）</span>
           <input
             type="text"
             maxLength={300}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="例如：8号车 · 热胎 · 晴天 · 重点练 T4 出弯"
+            placeholder="车号、轮胎、天气…"
             className="rounded-lg border border-slate-700 bg-slate-950/80 px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-400"
           />
         </label>
 
         {error && (
-          <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-300"
+          >
             {error}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button type="button" className="ghost" disabled={busy} onClick={onClose}>
+            取消
+          </button>
           <button
             type="button"
-            className="ghost"
-            disabled={busy}
-            onClick={() => {
-              onClose();
-              onTrySample();
-            }}
+            className="solid"
+            disabled={!logFile || busy}
+            onClick={handleConfirm}
           >
-            <Sparkles size={14} className="text-amber-400" />
-            先体验示例场次
+            <Play size={14} />
+            {busy ? '正在解析…' : '开始分析'}
           </button>
-          <div className="flex items-center gap-2">
-            <button type="button" className="ghost" disabled={busy} onClick={onClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="solid"
-              disabled={!logFile || busy}
-              onClick={handleConfirm}
-            >
-              <Play size={14} />
-              {busy ? '正在解析…' : '开始分析'}
-            </button>
-          </div>
         </div>
       </div>
     </dialog>

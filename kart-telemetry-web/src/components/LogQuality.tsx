@@ -1,9 +1,12 @@
-import { ChevronDown, Radio } from 'lucide-react';
+import { AlertTriangle, ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import type { ProcessedSample, SessionAnalytics } from '../telemetry/types';
 
 export function LogQualityPanel({ session }: { session: SessionAnalytics }) {
   const q = session.quality;
+  // Only show a compact warning badge when actual data quality issues exist
+  if (!q.warnings.length) return null;
+
   const local = session.laps.filter((l) => l.sessionTag === 'current');
   const valid = local.filter((l) => l.isValidFlyingLap);
   const pb = valid.find((l) => l.lapNumber === session.bestLapNumber)!;
@@ -18,12 +21,8 @@ export function LogQualityPanel({ session }: { session: SessionAnalytics }) {
       q.speedMismatchPct === null ? '无可比数据' : q.speedMismatchPct.toFixed(2) + '%',
     ],
     [
-      '有效圈长最大偏差（相对 PB）',
+      '有效圈长最大偏差',
       Math.max(...valid.map((l) => Math.abs(l.distanceM - pb.distanceM))).toFixed(1) + ' m',
-    ],
-    [
-      '跨场位置差 P95',
-      session.externalResidualM === null ? '未匹配' : session.externalResidualM.toFixed(1) + ' m',
     ],
   ];
   return (
@@ -36,27 +35,27 @@ export function LogQualityPanel({ session }: { session: SessionAnalytics }) {
         if (e.key === 'Escape') e.currentTarget.open = false;
       }}
     >
-      <summary>
-        <Radio size={16} />
-        {q.warnings.length ? q.warnings.length + ' 条提示' : '数据质量'}
+      <summary className="quality-warn-pill">
+        <AlertTriangle size={14} className="text-amber-400" />
+        <span>{q.warnings.length} 项数据提醒</span>
         <ChevronDown size={13} />
       </summary>
       <div className="quality-content" tabIndex={-1}>
-        <strong>
-          有效圈 {valid.length}/{local.length} · PB L{pb.lapNumber} {pb.lapTime.toFixed(3)} s
-        </strong>
-        <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="space-y-1.5">
+          {q.warnings.map((w) => (
+            <p key={w} className="text-xs text-amber-300">
+              · {w}
+            </p>
+          ))}
+        </div>
+        <dl className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-800 pt-3 sm:grid-cols-4">
           {metrics.map(([name, value]) => (
             <div key={name}>
-              <dt className="text-slate-400">{name}</dt>
+              <dt className="text-xs text-slate-400">{name}</dt>
               <dd className="font-mono text-sm">{value}</dd>
             </div>
           ))}
         </dl>
-        <p className="mt-3 text-slate-400">
-          间隔偏离中位数超过 20% 计为异常，超过 1.5
-          倍计为缺口。速度不符率仅统计有速度通道且预计位移至少 0.4 m 的区间。
-        </p>
       </div>
     </details>
   );

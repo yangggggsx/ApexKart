@@ -1,16 +1,18 @@
 import { PersonalCoach } from './components/PersonalCoach';
 import { initialOptions, type Focus } from './telemetry/personalCoach';
 import { History } from './history/History';
-import { useArchive, type Loaded } from './history/useArchive';
+import { reopen, useArchive, type Loaded } from './history/useArchive';
+import { chronological } from './history/model';
 import { useMemo, useState, useRef } from 'react';
 import {
+  ArrowLeft,
   Download,
   Film,
-  GitCompare,
-  Home,
-  Plus,
-  X,
+  FolderOpen,
   SlidersHorizontal,
+  Upload,
+  User,
+  X,
 } from 'lucide-react';
 import { ImportModal, type UnifiedUploadPayload } from './components/ImportModal';
 import { Overview } from './components/Overview';
@@ -36,7 +38,7 @@ const tabs = [
 ] as const;
 export default function App() {
   const config = useRef<HTMLDialogElement>(null);
-  const refPicker = useRef<HTMLInputElement>(null);
+  const quickVboPicker = useRef<HTMLInputElement>(null);
 
   const sampleVbo = useMemo(() => generateSampleDragyVbo(), []);
 
@@ -86,15 +88,15 @@ export default function App() {
   const [region, setRegion] = useState<{ start: number; end: number; name: string }>();
   const [track, setTrack] = useState<TrackModel>();
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    window.location.hash === '#telemetry'
-      ? 'telemetry'
+    window.location.hash === '#history' || window.location.hash === '#profile'
+      ? 'history'
       : window.location.hash === '#coach'
         ? 'coach'
         : window.location.hash === '#duel' || window.location.hash === '#video'
           ? 'video'
           : window.location.hash === '#review'
             ? 'review'
-            : 'history',
+            : 'telemetry',
   );
   const [activeS, setActiveS] = useState<number | null>(null);
   const [focusedCornerId, setFocusedCornerId] = useState<string | null>(null);
@@ -151,7 +153,7 @@ export default function App() {
     window.history.replaceState(
       null,
       '',
-      window.location.pathname + window.location.search + (show ? '#history' : ''),
+      window.location.pathname + window.location.search + (show ? '#profile' : ''),
     );
     setActiveTab(show ? 'history' : 'telemetry');
     if (window.scrollY) window.scrollTo(0, 0);
@@ -213,25 +215,19 @@ export default function App() {
       note,
     );
   };
-  const openSampleSession = () => {
-    setFileName('dragy-pro-4stroke-outdoor-10hz-sample.vbo');
-    setFileText(sampleVbo);
-    setExternalRefFile(null);
-    setTrack(undefined);
-    setCustomGatePoints(null);
-    setReferenceLapNumber(null);
-    setTargetLapNumber(null);
-    setFocusedCornerId(null);
-    setActiveS(null);
-    resetPractice();
-    toggleHistory(false);
-  };
-  const handleExternalRefUpload = async (file: File) => {
-    const id = request.current;
-    const text = await file.text();
-    if (id !== request.current) return;
-    setExternalRefFile({ fileName: file.name, fileText: text });
-    setReferenceLapNumber(0);
+  const savedEntries = useMemo(
+    () => library.data.entries.slice().sort(chronological).reverse(),
+    [library.data.entries],
+  );
+  const switchSavedEntry = async (entryId: string) => {
+    const entry = library.data.entries.find((e) => e.id === entryId);
+    if (!entry) return;
+    try {
+      const loaded = await reopen(library.data, entry);
+      loadSession(loaded);
+    } catch {
+      // Ignore if storage unavailable
+    }
   };
 
   const handleDownloadSampleVbo = () => {
@@ -275,15 +271,15 @@ export default function App() {
           <h1
             className="wordmark"
             aria-label="ApexKart 遥测工作台"
-            onClick={() => toggleHistory(true)}
-            title="返回训练中心首页"
+            onClick={() => toggleHistory(false)}
+            title="回到工作台"
           >
             <svg width="23" height="18" viewBox="0 0 23 18" aria-hidden="true">
               <path d="M0 17 6 1h6L6 17zM10 17l6-16h6l-6 16z" fill="currentColor" />
             </svg>
             ApexKart
           </h1>
-          {analytics && activeTab !== 'history' && (
+          {analytics && (
             <nav className="top-tabs" aria-label="工作台">
               {tabs.map(({ id, label, short }) => (
                 <button
@@ -292,6 +288,7 @@ export default function App() {
                   aria-label={label}
                   aria-current={activeTab === id ? 'page' : undefined}
                   onClick={() => {
+                    if (activeTab === 'history') toggleHistory(false);
                     if (id === 'video') setRegion(undefined);
                     setActiveTab(id);
                   }}
@@ -304,12 +301,12 @@ export default function App() {
           <div className="top-actions">
             <button
               className="top-action"
-              title={activeTab === 'history' ? '进入当前分析' : '返回首页'}
-              aria-label={activeTab === 'history' ? '进入当前分析' : '返回首页'}
+              title={activeTab === 'history' ? '返回工作台' : '个人中心'}
+              aria-label={activeTab === 'history' ? '返回工作台' : '个人中心'}
               onClick={() => toggleHistory(activeTab !== 'history')}
             >
-              <Home size={16} />
-              <span>{activeTab === 'history' ? '当前工作台' : '首页'}</span>
+              {activeTab === 'history' ? <ArrowLeft size={16} /> : <User size={16} />}
+              <span>{activeTab === 'history' ? '返回工作台' : '个人中心'}</span>
             </button>
             <button
               className="top-action"
@@ -378,28 +375,26 @@ export default function App() {
                 </button>
               </div>
             </dialog>
-            {activeTab !== 'history' && (
-              <input
-                ref={refPicker}
-                type="file"
-                aria-label="加载外部基准"
-                hidden
-                accept=".vbo,.csv,.gpx,.txt"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleExternalRefUpload(f);
-                  e.target.value = '';
-                }}
-              />
-            )}
+            <input
+              ref={quickVboPicker}
+              type="file"
+              aria-label="快速更换 VBO 日志"
+              hidden
+              accept=".vbo,.csv,.gpx,.txt"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleFileUpload(f);
+                e.target.value = '';
+              }}
+            />
             <button
               type="button"
               className="solid upload-action"
-              title="上传 VBO/CSV/GPX 日志与车载视频"
+              title="更换 VBO 日志或同时上传车载视频"
               onClick={() => setUploadOpen(true)}
             >
-              <Plus size={16} />
-              上传新场次
+              <Upload size={15} />
+              更换 VBO
             </button>
           </div>
         </div>
@@ -408,7 +403,6 @@ export default function App() {
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         onSubmit={handleUnifiedUpload}
-        onTrySample={openSampleSession}
       />
       <main className="workspace">
         {activeTab !== 'history' && (
@@ -417,14 +411,37 @@ export default function App() {
               <strong title={fileName}>{fileName}</strong>
               {fileText === sampleVbo && <small>示例</small>}
             </div>
-            {analytics && (
-              <div className="file-meta">
-                <span>{analytics.sampleRateHz} Hz</span>
-                <span>{Math.round(analytics.track.centerline.at(-1)!.s)} m</span>
-                <span>{analytics.corners.length} 个弯道</span>
-              </div>
-            )}
             <div className="session-tools">
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => quickVboPicker.current?.click()}
+                title="直接选择新的 .vbo / .csv / .gpx 文件"
+              >
+                <FolderOpen size={14} />
+                选择 VBO 文件
+              </button>
+              {savedEntries.length > 0 && (
+                <select
+                  aria-label="切换已保存场次"
+                  className="session-switcher"
+                  value={library.current?.id ?? ''}
+                  onChange={(e) => {
+                    if (e.target.value) void switchSavedEntry(e.target.value);
+                  }}
+                >
+                  <option value="">切换历史场次…</option>
+                  {savedEntries.map((e) => {
+                    const courseName =
+                      library.data.courses.find((c) => c.id === e.trackId)?.model.name ?? '未命名赛道';
+                    return (
+                      <option key={e.id} value={e.id}>
+                        {e.day} · {courseName} · {e.pb.toFixed(3)}s
+                      </option>
+                    );
+                  })}
+                </select>
+              )}
               {files.ref.clip && activeTab !== 'video' && (
                 <button
                   className="ghost"
@@ -435,39 +452,23 @@ export default function App() {
                   <span>{files.ref.clip.clock ? '查看视频' : '校准录像'}</span>
                 </button>
               )}
-              {analytics && <LogQualityPanel session={analytics} />}
-              {externalRefFile ? (
+              {externalRefFile && (
                 <button
                   className="ghost"
                   onClick={() => {
                     setExternalRefFile(null);
                     setReferenceLapNumber(null);
                   }}
-                  title="移除外部基准场次"
+                  title="移除跨场叠加基准"
                 >
-                  <GitCompare size={15} />
-                  <span className="truncate max-w-[140px]">{externalRefFile.fileName}</span>
-                  <X size={15} />
-                </button>
-              ) : (
-                <button
-                  className="ghost"
-                  onClick={() => refPicker.current?.click()}
-                  title="加载外部基准场次"
-                >
-                  <GitCompare size={15} />
-                  外部基准
+                  <span className="truncate max-w-[120px]">叠加：{externalRefFile.fileName}</span>
+                  <X size={14} />
                 </button>
               )}
+              {analytics && <LogQualityPanel session={analytics} />}
             </div>
           </div>
         )}
-        {activeTab !== 'history' &&
-          analytics?.quality.warnings.map((w) => (
-            <p key={w} className="text-xs text-amber-200">
-              {w}
-            </p>
-          ))}
         {activeTab === 'history' ? (
           <History
             unavailable={library.unavailable}
@@ -476,7 +477,6 @@ export default function App() {
             refresh={library.refresh}
             load={loadSession}
             onUpload={() => setUploadOpen(true)}
-            onTrySample={openSampleSession}
           />
         ) : null}
         {activeTab !== 'history' && library.message && (
