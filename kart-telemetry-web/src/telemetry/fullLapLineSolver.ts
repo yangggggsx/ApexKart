@@ -4,6 +4,7 @@ import {
   availableAccelG,
   availableBrakeG,
   lateralGripAtSpeed,
+  smoothVelocityProfileTimeDomain,
 } from './vehicleDynamics';
 
 const G_ACCEL = 9.80665;
@@ -482,25 +483,27 @@ export function solveFullLapOptimalLine(
     pathCoords: { s: number; x: number; y: number; off: number }[],
     enforcePbFloor: boolean,
   ) => {
-    const signedK = new Array<number>(n);
-    const dKds = new Array<number>(n);
+    const rawSignedK = new Array<number>(n);
     const segDs = new Array<number>(n);
 
     for (let i = 0; i < n; i++) {
       const a = pathCoords[wrap(i - curSpan, n)];
       const b = pathCoords[i];
       const cPt = pathCoords[wrap(i + curSpan, n)];
-      signedK[i] = discreteCurvature(a.x, a.y, b.x, b.y, cPt.x, cPt.y);
+      rawSignedK[i] = discreteCurvature(a.x, a.y, b.x, b.y, cPt.x, cPt.y);
       const nextPt = pathCoords[wrap(i + 1, n)];
       segDs[i] = Math.max(0.15, Math.hypot(nextPt.x - b.x, nextPt.y - b.y));
     }
 
+    const signedK = smoothCyclic(rawSignedK, clamp(Math.round(1.8 / Math.max(0.25, avgDs)), 1, 5), 1);
+    const rawDKds = new Array<number>(n);
     for (let i = 0; i < n; i++) {
       const kPrev = signedK[wrap(i - wtSpan, n)];
       const kNext = signedK[wrap(i + wtSpan, n)];
       const spanDist = Math.max(1.0, 2 * wtSpan * avgDs);
-      dKds[i] = Math.abs(kNext - kPrev) / spanDist;
+      rawDKds[i] = Math.abs(kNext - kPrev) / spanDist;
     }
+    const dKds = smoothCyclic(rawDKds, clamp(Math.round(1.5 / Math.max(0.25, avgDs)), 1, 4), 1);
 
     // Speed ceiling = min(steady-state lateral grip cap, lateral weight-transfer jerk cap)
     const vCapMs = new Array<number>(n);
@@ -566,16 +569,19 @@ export function solveFullLapOptimalLine(
       }
     }
 
+    // Physical pedal-transition & chassis-pitch smoothing (sigma = 0.16s) to eliminate sawtooth /\ and \/ corners
+    const vSmooth = smoothVelocityProfileTimeDomain(vFinal, segDs, vCapMs, 0.16, true);
+
     const times = new Array<number>(n).fill(0);
     let distSum = 0;
     for (let i = 1; i < n; i++) {
       const ds = segDs[i - 1];
       distSum += ds;
-      const vAvg = Math.max(2, 0.5 * (vFinal[i] + vFinal[i - 1]));
+      const vAvg = Math.max(2, 0.5 * (vSmooth[i] + vSmooth[i - 1]));
       times[i] = times[i - 1] + ds / vAvg;
     }
 
-    return { vFinal, times, distSum, signedK, dKds, segDs };
+    return { vFinal: vSmooth, times, distSum, signedK, dKds, segDs };
   };
 
   // Run EXACT same GGV solver on PB's actual path AND on the closed-loop optimal racing line

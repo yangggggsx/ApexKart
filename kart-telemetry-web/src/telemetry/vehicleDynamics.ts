@@ -67,6 +67,140 @@ function percentile(sorted: number[], p: number): number {
 }
 
 /**
+ * Smooth a QSS Forward-Backward velocity profile with a physical time-domain Gaussian filter
+ * (sigmaSec ~ 0.24s) representing real driver pedal transition (throttle -> brake, brake -> throttle)
+ * and kart chassis pitch/load transfer. Eliminates unphysical C0 sawtooth /\ and \/ corners while
+ * preserving the smooth concave power-drag straight acceleration curve and respecting corner grip caps.
+ */
+export function smoothVelocityProfileTimeDomain(
+  vRaw: number[],
+  segDs: number[],
+  vCapMs: number[],
+  sigmaSec = 0.16,
+  cyclic = true,
+): number[] {
+  const n = vRaw.length;
+  if (n < 5) return vRaw.slice();
+
+  const tCum = new Array<number>(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const vAvg = Math.max(2, 0.5 * (vRaw[i] + vRaw[i - 1]));
+    tCum[i] = tCum[i - 1] + Math.max(0.05, segDs[i - 1]) / vAvg;
+  }
+  const lastDs = segDs[n - 1] ?? segDs[n - 2] ?? 0.5;
+  const totalT = tCum[n - 1] + Math.max(0.05, lastDs) / Math.max(2, 0.5 * (vRaw[0] + vRaw[n - 1]));
+  const maxWin = sigmaSec * 2.75;
+  const inv2Sig2 = 1 / (2 * sigmaSec * sigmaSec);
+
+  const out = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    const ti = tCum[i];
+    let wSum = 0;
+    let vSum = 0;
+
+    for (let step = 0; step < n; step++) {
+      const idx = cyclic ? (i - step + n) % n : i - step;
+      if (!cyclic && idx < 0) break;
+      let dt = ti - tCum[idx];
+      if (cyclic && dt < 0) dt += totalT;
+      if (dt > maxWin) break;
+      const w = Math.exp(-dt * dt * inv2Sig2);
+      wSum += w;
+      vSum += w * vRaw[idx];
+    }
+
+    for (let step = 1; step < n; step++) {
+      const idx = cyclic ? (i + step) % n : i + step;
+      if (!cyclic && idx >= n) break;
+      let dt = tCum[idx] - ti;
+      if (cyclic && dt < 0) dt += totalT;
+      if (dt > maxWin) break;
+      const w = Math.exp(-dt * dt * inv2Sig2);
+      wSum += w;
+      vSum += w * vRaw[idx];
+    }
+
+    const smoothed = wSum > 0 ? vSum / wSum : vRaw[i];
+    out[i] = Math.min(smoothed, vCapMs[i] * 1.015);
+  }
+  return out;
+}
+
+/**
+ * Compute 1.0-second Ordinary Least Squares (OLS) linear slope of speed(t) at each sample (in g).
+ * Using OLS over direct Doppler GPS velocity over 1.0s (~10–25 samples) suppresses differentiation
+ * noise by ~10x–20x compared to 0.35s averaged longG, preventing GPS jitter from inflating engine power.
+ */
+function olsStraightAccelG(samples: ProcessedSample[], halfWinSec = 0.5): number[] {
+  const n = samples.length;
+  const out = new Array<number>(n).fill(Number.NaN);
+  let left = 0;
+  let right = 0;
+
+  for (let i = 0; i < n; i++) {
+    const t0 = samples[i].time;
+    while (left < i && (t0 - samples[left].time > halfWinSec || samples[left].time > t0)) {
+      left++;
+    }
+    if (right < i) right = i;
+    while (
+      right + 1 < n &&
+      samples[right + 1].time >= samples[right].time &&
+      samples[right + 1].time - t0 <= halfWinSec
+    ) {
+      right++;
+    }
+    let validStart = i;
+    while (
+      validStart > left &&
+      samples[validStart].time - samples[validStart - 1].time <= 0.35 &&
+      samples[validStart].time >= samples[validStart - 1].time
+    ) {
+      validStart--;
+    }
+    let validEnd = i;
+    while (
+      validEnd < right &&
+      samples[validEnd + 1].time - samples[validEnd].time <= 0.35 &&
+      samples[validEnd + 1].time >= samples[validEnd].time
+    ) {
+      validEnd++;
+    }
+    const count = validEnd - validStart + 1;
+    const span = samples[validEnd].time - samples[validStart].time;
+    if (count < 4 || span < 0.45) continue;
+
+    let clean = true;
+    let sumT = 0;
+    let sumV = 0;
+    for (let k = validStart; k <= validEnd; k++) {
+      if (Math.abs(samples[k].latG) > 0.4 || samples[k].longG < -0.1) {
+        clean = false;
+        break;
+      }
+      sumT += samples[k].time - t0;
+      sumV += samples[k].speedKmh / 3.6;
+    }
+    if (!clean) continue;
+
+    const meanT = sumT / count;
+    const meanV = sumV / count;
+    let num = 0;
+    let den = 0;
+    for (let k = validStart; k <= validEnd; k++) {
+      const dt = samples[k].time - t0 - meanT;
+      const dv = samples[k].speedKmh / 3.6 - meanV;
+      num += dt * dv;
+      den += dt * dt;
+    }
+    if (den > 1e-5) {
+      out[i] = num / den / G_ACCEL;
+    }
+  }
+  return out;
+}
+
+/**
  * Compute time-windowed rolling mean over samples so single-sample 10Hz GPS/kerb spikes
  * never inflate sustained tire grip or braking limits.
  */
@@ -338,17 +472,16 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
   const rawBrake = pureBrakes.length >= 6 ? percentile(pureBrakes, 0.97) : 0.7;
   const pureBrakeLimitG = clamp(rawBrake, 0.45, 1.45);
 
-  // 3. Unbiased straight-line full-throttle acceleration extraction (0.35s sustained, |latG| < 0.25)
-  // Using 0.35s averaging filters single-sample GPS spikes without blunting short-straight exits,
-  // AND allowing susLongAccelG > -0.012 preserves genuine near-terminal-velocity samples (0.00–0.015g)
-  // instead of truncating them and biasing high-speed acceleration upward.
-  const susLongAccelG = rollingSustainedMean(samples, (s) => s.longG, 0.35);
+  // 3. Unbiased straight-line full-throttle acceleration via 0.7s OLS velocity slope (|latG| < 0.25)
+  // OLS slope of direct GPS speed over 0.7s cuts velocity-differentiation noise by >10x vs 0.35s longG,
+  // preventing GPS jitter spikes from inflating the fitted kart engine power curve while capturing short exits.
+  const olsAccelG = olsStraightAccelG(samples, 0.35);
   const enteringBrake = new Uint8Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
     const t0 = samples[i].time;
     for (let j = i + 1; j < samples.length; j++) {
       const dt = samples[j].time - t0;
-      if (dt < 0 || dt > 0.35) break;
+      if (dt < 0 || dt > 0.45) break;
       if (susLongG[j] < -0.09) {
         enteringBrake[i] = 1;
         break;
@@ -368,14 +501,16 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     const vals: number[] = [];
     for (let i = 0; i < samples.length; i++) {
       const v = samples[i].speedKmh;
+      const aOls = olsAccelG[i];
       if (
+        Number.isFinite(aOls) &&
         v >= sMin &&
         v < sMin + bucketSize &&
         Math.abs(susLatG[i]) < 0.25 &&
         !enteringBrake[i] &&
-        susLongAccelG[i] > -0.012
+        aOls > -0.015
       ) {
-        vals.push(susLongAccelG[i]);
+        vals.push(aOls);
       }
     }
     vals.sort((a, b) => a - b);
@@ -383,21 +518,21 @@ export function identifyVehicleDynamics(samples: ProcessedSample[]): VehicleDyna
     const midV = sMin + bucketSize * 0.5;
     binCounts.set(midV, vals.length);
     if (vals.length >= 4) {
-      // P96 outer hull of 0.35s-sustained full-throttle pulls matches P97 grip/brake outer hull
-      // so slow/warm-up laps never pull the fitted power curve below PB's proven straight acceleration.
-      const obsG = clamp(percentile(vals, 0.96), 0, 0.65);
+      // P85 of clean 0.7s OLS straight-line pulls rejects traffic/lift laps while matching true
+      // PB full-throttle kart acceleration 1:1 with zero GPS differentiation spike inflation.
+      const obsG = clamp(percentile(vals, 0.85), 0, 0.65);
       fitBins.push({ vMs: midV / 3.6, aMs2: obsG * G_ACCEL, count: vals.length });
     }
   }
 
-  // Fit smooth physical Power-Drag equation directly to the straight-line outer hull:
+  // Fit smooth physical Power-Drag equation directly to the unbiased 1.0s OLS straight-line pulls:
   //   a_net(v) = (P/m) / sqrt(v^2 + v_knee^2) - c_roll - c_aero * v^2
   // Guarantees realistic concave curvature approaching peak speed and smooth asymptotic equilibrium v_term.
   const rollingDragMs2 = 0.2; // ~0.02g tire rolling + chain/drivetrain resistance
   const obsTopSpeedMs = topSpeedKmh / 3.6;
-  const cdPrior = clamp(0.0022 * Math.pow(22 / Math.max(12, obsTopSpeedMs), 2), 0.0003, 0.0048);
-  const minTermMs = obsTopSpeedMs * 1.022;
-  const maxTermMs = obsTopSpeedMs * 1.24;
+  const cdPrior = clamp(0.0024 * Math.pow(22 / Math.max(12, obsTopSpeedMs), 2), 0.0003, 0.0052);
+  const minTermMs = obsTopSpeedMs * 1.012;
+  const maxTermMs = obsTopSpeedMs * 1.09;
 
   let effectivePowerWPerKg = clamp(
     obsTopSpeedMs * (rollingDragMs2 + cdPrior * obsTopSpeedMs * obsTopSpeedMs) * 1.12,

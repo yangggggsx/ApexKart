@@ -12,6 +12,7 @@ import {
   availableAccelG,
   availableBrakeG,
   lateralGripAtSpeed,
+  smoothVelocityProfileTimeDomain,
 } from './vehicleDynamics';
 
 export interface SpineSample {
@@ -581,6 +582,15 @@ function solveGeometricAiLine(
       prevBrakeG = Math.max(0, (vFinal[i] * vFinal[i] - nextV * nextV) / (2 * ds * G_ACCEL));
     }
   }
+
+  const cornerSegDs = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    const j = Math.min(n - 1, i + 1);
+    const prev = Math.max(0, j - 1);
+    cornerSegDs[i] = Math.max(0.2, Math.hypot(coords[j].x - coords[prev].x, coords[j].y - coords[prev].y));
+  }
+  const vFinalSmooth = smoothVelocityProfileTimeDomain(vFinal, cornerSegDs, vLimit, 0.16, false);
+  for (let i = 0; i < n; i++) vFinal[i] = vFinalSmooth[i];
 
   const points: LineSample[] = [];
   let t = 0;

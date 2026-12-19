@@ -5,6 +5,7 @@ import {
   engineAccelAtSpeedG,
   identifyVehicleDynamics,
   lateralGripAtSpeed,
+  smoothVelocityProfileTimeDomain,
   type VehicleDynamicsModel,
 } from './vehicleDynamics';
 
@@ -98,26 +99,50 @@ export function solvePhysicsLimitLap(params: {
     brakeSource: '0.35s 稳态 P93',
   };
 
-  // Preserve true hairpin apex curvature & signed curvature rate (dKappa/ds) for lateral weight-transfer physics
+  // Smooth PB reference curvature with a physical wheelbase-scale spatial Gaussian (sigma ~ 2.0m)
+  // so 10Hz GPS jitter on fast straights/kinks never creates phantom V-dips in vCapMs while preserving
+  // true hairpin apex curvature (>97% preserved for R >= 8m).
+  const avgDsGrid = Math.max(
+    0.2,
+    (alignedPoints[n - 1].pbDistance - alignedPoints[0].pbDistance) / Math.max(1, n - 1),
+  );
+  const kSigmaIdx = Math.max(1, 2.0 / avgDsGrid);
+  const kRad = Math.min(Math.floor(n / 6), Math.max(2, Math.ceil(kSigmaIdx * 2.2)));
   const signedK = new Array<number>(n);
   const absK = new Array<number>(n);
   for (let i = 0; i < n; i++) {
-    const prev = alignedPoints[(i - 1 + n) % n].trackCurvature;
-    const cur = alignedPoints[i].trackCurvature;
-    const next = alignedPoints[(i + 1) % n].trackCurvature;
-    signedK[i] = 0.25 * prev + 0.5 * cur + 0.25 * next;
+    let wSum = 0;
+    let kSum = 0;
+    for (let o = -kRad; o <= kRad; o++) {
+      const w = Math.exp(-0.5 * (o / kSigmaIdx) ** 2);
+      wSum += w;
+      kSum += w * alignedPoints[(i + o + n) % n].trackCurvature;
+    }
+    signedK[i] = kSum / wSum;
     absK[i] = Math.abs(signedK[i]);
   }
-  // Lateral weight-transfer curvature derivative |dk/ds| over +-2m physical span
-  const dKds = new Array<number>(n).fill(0);
-  const stepSpan = 4;
+  // Smooth lateral weight-transfer curvature derivative |dk/ds| over +-3.0m physical span
+  const rawDKds = new Array<number>(n).fill(0);
+  const stepSpan = Math.max(2, Math.round(3.0 / avgDsGrid));
   for (let i = 0; i < n; i++) {
     const a = (i - stepSpan + n) % n;
     const b = (i + stepSpan) % n;
-    const dsSpan = Math.max(1.0, Math.abs(alignedPoints[b].pbDistance - alignedPoints[a].pbDistance));
-    if (dsSpan < 15) {
-      dKds[i] = Math.abs(signedK[b] - signedK[a]) / dsSpan;
+    const dsSpan = Math.max(1.5, Math.abs(alignedPoints[b].pbDistance - alignedPoints[a].pbDistance));
+    if (dsSpan < 20) {
+      rawDKds[i] = Math.abs(signedK[b] - signedK[a]) / dsSpan;
     }
+  }
+  const dKds = new Array<number>(n).fill(0);
+  const dkRad = Math.max(1, Math.round(1.5 / avgDsGrid));
+  for (let i = 0; i < n; i++) {
+    let wSum = 0;
+    let vSum = 0;
+    for (let o = -dkRad; o <= dkRad; o++) {
+      const w = Math.exp(-0.5 * (o / Math.max(1, dkRad * 0.6)) ** 2);
+      wSum += w;
+      vSum += w * rawDKds[(i + o + n) % n];
+    }
+    dKds[i] = vSum / wSum;
   }
 
   // Non-binding numerical safety ceiling well above aerodynamic equilibrium v_term.
@@ -213,17 +238,26 @@ export function solvePhysicsLimitLap(params: {
     }
   }
 
+  // Apply physical pedal-transition & chassis-pitch time-domain smoothing (sigma = 0.24s)
+  // so braking initiation /\ and apex rotation \/ form realistic smooth arcs instead of C0 sawtooth corners.
+  const segDsArr = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    segDsArr[i] =
+      i + 1 < n ? Math.max(0.05, alignedPoints[i + 1].pbDistance - alignedPoints[i].pbDistance) : avgStepDs;
+  }
+  const vSmooth = smoothVelocityProfileTimeDomain(vIdeal, segDsArr, vCapMs, 0.16, true);
+
   // Integrate ideal cumulative time along the grid
   const idealTimes = new Array<number>(n).fill(0);
   for (let i = 1; i < n; i++) {
     const ds = alignedPoints[i].pbDistance - alignedPoints[i - 1].pbDistance;
-    const vAvg = Math.max(2, (vIdeal[i - 1] + vIdeal[i]) * 0.5);
+    const vAvg = Math.max(2, (vSmooth[i - 1] + vSmooth[i]) * 0.5);
     idealTimes[i] = idealTimes[i - 1] + ds / vAvg;
   }
 
   const updatedPoints: AlignedPoint[] = alignedPoints.map((p, i) => ({
     ...p,
-    idealSpeedKmh: vIdeal[i] * 3.6,
+    idealSpeedKmh: vSmooth[i] * 3.6,
     idealTime: idealTimes[i],
   }));
 

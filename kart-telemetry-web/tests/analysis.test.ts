@@ -237,4 +237,16 @@ it('identifies a physically monotonic vehicle dynamics model with strict frictio
     }
   }
   expect(maxFlatRun).toBeLessThan(6);
+
+  // Smooth pedal-transition arcs: no razor-sharp C0 sawtooth /\ or \/ kinks in idealSpeedKmh
+  let maxSecondDiff = 0;
+  for (let i = 1; i < base.alignedPoints.length - 1; i++) {
+    const d2 = Math.abs(
+      base.alignedPoints[i + 1].idealSpeedKmh -
+        2 * base.alignedPoints[i].idealSpeedKmh +
+        base.alignedPoints[i - 1].idealSpeedKmh,
+    );
+    if (d2 > maxSecondDiff) maxSecondDiff = d2;
+  }
+  expect(maxSecondDiff).toBeLessThan(0.65);
 });
