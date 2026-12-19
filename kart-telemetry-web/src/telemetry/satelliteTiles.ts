@@ -12,10 +12,20 @@ export type CustomCornerWalls = {
 };
 
 const OFFSET_PREFIX = 'apexkart.satOffset.v1:';
+const OFFSET_VENUE_PREFIX = 'apexkart.satOffset.v2:';
+const PROVIDER_VENUE_PREFIX = 'apexkart.satProvider.v1:';
 const WALLS_PREFIX = 'apexkart.cornerWalls.v1:';
 
 export function trackStorageKey(originLat: number, originLon: number): string {
   return `${originLat.toFixed(4)},${originLon.toFixed(4)}`;
+}
+
+/**
+ * Venue-level key (~1.1 km bucket) so every corner, Workbench TrackMap,
+ * and different sessions recorded at the same karting circuit share ONE unified satellite offset.
+ */
+export function trackVenueKey(originLat: number, originLon: number): string {
+  return `${originLat.toFixed(2)},${originLon.toFixed(2)}`;
 }
 
 export function inChinaBounds(lat: number, lon: number): boolean {
@@ -87,9 +97,23 @@ export function tileUrl(provider: Exclude<SatelliteProvider, 'none'>, z: number,
   return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
 }
 
+const offsetListeners = new Set<() => void>();
+
+export function subscribeSatelliteOffsetUpdates(cb: () => void): () => void {
+  offsetListeners.add(cb);
+  return () => offsetListeners.delete(cb);
+}
+
+function notifyOffsetUpdates() {
+  for (const cb of offsetListeners) cb();
+}
+
 export function loadSatelliteOffset(originLat: number, originLon: number): SatelliteOffset {
   try {
-    const raw = localStorage.getItem(OFFSET_PREFIX + trackStorageKey(originLat, originLon));
+    const venueRaw = localStorage.getItem(
+      OFFSET_VENUE_PREFIX + trackVenueKey(originLat, originLon),
+    );
+    const raw = venueRaw ?? localStorage.getItem(OFFSET_PREFIX + trackStorageKey(originLat, originLon));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Number.isFinite(parsed?.dxM) && Number.isFinite(parsed?.dyM)) {
@@ -108,10 +132,32 @@ export function saveSatelliteOffset(
   offset: SatelliteOffset,
 ): void {
   try {
-    localStorage.setItem(
-      OFFSET_PREFIX + trackStorageKey(originLat, originLon),
-      JSON.stringify(offset),
-    );
+    const serialized = JSON.stringify(offset);
+    localStorage.setItem(OFFSET_VENUE_PREFIX + trackVenueKey(originLat, originLon), serialized);
+    localStorage.setItem(OFFSET_PREFIX + trackStorageKey(originLat, originLon), serialized);
+  } catch {
+    /* ignore */
+  }
+  notifyOffsetUpdates();
+}
+
+export function loadSatelliteProvider(originLat: number, originLon: number): SatelliteProvider {
+  try {
+    const raw = localStorage.getItem(PROVIDER_VENUE_PREFIX + trackVenueKey(originLat, originLon));
+    if (raw === 'esri' || raw === 'gaode' || raw === 'none') return raw;
+  } catch {
+    /* ignore */
+  }
+  return 'esri';
+}
+
+export function saveSatelliteProvider(
+  originLat: number,
+  originLon: number,
+  provider: SatelliteProvider,
+): void {
+  try {
+    localStorage.setItem(PROVIDER_VENUE_PREFIX + trackVenueKey(originLat, originLon), provider);
   } catch {
     /* ignore */
   }

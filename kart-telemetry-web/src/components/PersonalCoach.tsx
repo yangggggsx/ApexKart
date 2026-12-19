@@ -1,14 +1,12 @@
 import type { Entry } from '../history/model';
 import { useMemo, useState } from 'react';
-import { Activity, Compass, Flame, Grid3X3, MapPinned, Play } from 'lucide-react';
+import { Activity, Compass, Flame, Grid3X3, Play } from 'lucide-react';
 import { note, planSession, type Options, type Focus } from '../telemetry/personalCoach';
-import type { TrackModel } from '../telemetry/trackModel';
 import type { CornerSegment, SessionAnalytics } from '../telemetry/types';
-import { CoachLineSimulator } from './CoachLineSimulator';
+import { CoachLineSimulator, type ActiveLineCompare } from './CoachLineSimulator';
 import { StabilityMatrixCoach } from './StabilityMatrixCoach';
-import { TrackEditor } from './TrackEditor';
 
-export type CoachSubView = 'line' | 'matrix' | 'track';
+export type CoachSubView = 'line' | 'matrix';
 
 type Props = {
   past?: Entry[];
@@ -27,7 +25,6 @@ type Props = {
     endS: number,
     name: string,
   ) => void;
-  applyTrack?: (t?: TrackModel) => void;
 };
 
 function save(text: string, name: string) {
@@ -159,9 +156,9 @@ export function PersonalCoach({
   initialSubView = 'line',
   onCompareInDesk,
   onCompareInVideo,
-  applyTrack,
 }: Props) {
   const [subView, setSubView] = useState<CoachSubView>(initialSubView);
+  const [activeCompare, setActiveCompare] = useState<ActiveLineCompare | null>(null);
   const plan = useMemo(() => planSession(session, o), [session, o]);
   const { cards, focus } = plan;
 
@@ -182,6 +179,39 @@ export function PersonalCoach({
   const validCount = session.laps.filter(
     (l) => l.isValidFlyingLap && l.sessionTag !== 'simulated' && l.sessionTag !== 'external_ref',
   ).length;
+
+  const jumpToTelemetry = () => {
+    if (activeCorner && activeCompare && onCompareInDesk) {
+      onCompareInDesk(activeCompare.refLapNumber, activeCompare.targetLapNumber, activeCorner.id);
+      return;
+    }
+    if (c) inspect(c, false);
+  };
+
+  const jumpToVideo = () => {
+    if (activeCorner && activeCompare && onCompareInVideo) {
+      const target = activeCompare.targetLapNumber;
+      let ref =
+        activeCompare.mode === 'multi' &&
+        activeCompare.refLapNumber > 0 &&
+        activeCompare.refLapNumber !== target
+          ? activeCompare.refLapNumber
+          : activeCompare.fastRealLapNumber;
+      if (ref === target) {
+        ref =
+          session.laps.find(
+            (l) =>
+              l.isValidFlyingLap &&
+              l.sessionTag !== 'simulated' &&
+              l.sessionTag !== 'external_ref' &&
+              l.lapNumber !== target,
+          )?.lapNumber ?? session.bestLapNumber;
+      }
+      onCompareInVideo(ref, target, activeCompare.startS, activeCompare.endS, activeCompare.label);
+      return;
+    }
+    if (c) inspect(c, true);
+  };
 
   return (
     <div className="coach-shell">
@@ -205,17 +235,6 @@ export function PersonalCoach({
             <Grid3X3 size={13} />
             多圈稳定性 AI 诊断
           </button>
-          {applyTrack && (
-            <button
-              type="button"
-              role="tab"
-              aria-pressed={subView === 'track'}
-              onClick={() => setSubView('track')}
-            >
-              <MapPinned size={13} />
-              起终点 / 分段校准
-            </button>
-          )}
         </div>
         <div className="coach-subbar-meta">
           <span>本节 {validCount} 圈</span>
@@ -228,11 +247,7 @@ export function PersonalCoach({
         </div>
       </div>
 
-      {subView === 'track' && applyTrack ? (
-        <div className="coach-track-panel">
-          <TrackEditor track={session.track} apply={applyTrack} active={true} />
-        </div>
-      ) : subView === 'matrix' ? (
+      {subView === 'matrix' ? (
         <StabilityMatrixCoach
           session={session}
           selectedCornerId={activeCorner?.id ?? ''}
@@ -251,7 +266,7 @@ export function PersonalCoach({
       ) : !activeCorner ? (
         <div className="race coach">
           <section className="race-panel text-center">
-            <p>当前未识别弯道，请切换到「起终点 / 分段校准」标注赛道起终点与弯道。</p>
+            <p>当前未识别弯道，请前往右上角「个人中心 → 起终点 / 分段校准」标注赛道起终点与弯道。</p>
           </section>
         </div>
       ) : (
@@ -297,18 +312,22 @@ export function PersonalCoach({
                   );
                 })}
               </div>
-              {c && (
-                <div className="coach-quick-links">
-                  <button onClick={() => inspect(c, false)}>
-                    <Activity size={13} />
-                    遥测波形
-                  </button>
-                  <button onClick={() => inspect(c, true)}>
-                    <Play size={13} />
-                    双圈视频
-                  </button>
-                </div>
-              )}
+              <div className="coach-quick-links">
+                <button
+                  onClick={jumpToTelemetry}
+                  title="跳转到遥测工作台，并自动锁定当前正在对比的两圈"
+                >
+                  <Activity size={13} />
+                  遥测波形
+                </button>
+                <button
+                  onClick={jumpToVideo}
+                  title="跳转到双圈视频复盘，并自动锁定当前对比弯道与圈号"
+                >
+                  <Play size={13} />
+                  双圈视频
+                </button>
+              </div>
             </div>
           </aside>
 
@@ -316,6 +335,7 @@ export function PersonalCoach({
           <CoachLineSimulator
             session={session}
             corner={activeCorner}
+            onActiveCompareChange={setActiveCompare}
             onExportNote={
               c
                 ? () => save(note(session, plan, c, o), 'ApexKart-' + c.turn.id + '-' + o.goal)

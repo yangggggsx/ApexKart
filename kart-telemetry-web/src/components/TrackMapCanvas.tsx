@@ -4,6 +4,7 @@ import { AlignedPoint, CornerSegment, StartFinishLine } from '../telemetry/types
 import {
   drawSatelliteLayer,
   loadSatelliteOffset,
+  subscribeSatelliteOffsetUpdates,
   subscribeTileUpdates,
   type SatelliteProvider,
 } from '../telemetry/satelliteTiles';
@@ -79,7 +80,12 @@ export const TrackMapCanvas: React.FC<TrackMapCanvasProps> = ({
 
   useEffect(() => {
     if (satelliteProvider === 'none') return;
-    return subscribeTileUpdates(() => setTileTick((t) => t + 1));
+    const unsubTiles = subscribeTileUpdates(() => setTileTick((t) => t + 1));
+    const unsubOffset = subscribeSatelliteOffsetUpdates(() => setTileTick((t) => t + 1));
+    return () => {
+      unsubTiles();
+      unsubOffset();
+    };
   }, [satelliteProvider]);
   const transformRef = useRef<{
     scale: number;

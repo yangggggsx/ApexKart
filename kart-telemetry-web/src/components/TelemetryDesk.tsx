@@ -2,7 +2,7 @@ import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointer
 import { Flag, Crosshair, Globe, Maximize2, Minimize2 } from 'lucide-react';
 import { TelemetryCharts, type TelemetryChannel } from './TelemetryCharts';
 import { TrackMapCanvas } from './TrackMapCanvas';
-import { inChinaBounds, type SatelliteProvider } from '../telemetry/satelliteTiles';
+import { loadSatelliteProvider, type SatelliteProvider } from '../telemetry/satelliteTiles';
 import { SIM_LAP_NUMBER, type SessionAnalytics } from '../telemetry/types';
 import type { AnalysisConfig } from '../telemetry/analyzeSession';
 
@@ -197,13 +197,11 @@ export function TelemetryDesk({
               aria-label="切换真实卫星底图"
               title={satMap === 'none' ? '叠加真实卫星地图' : '关闭卫星底图'}
               onClick={() =>
-                setSatMap((prev) =>
-                  prev === 'none'
-                    ? inChinaBounds(s.originLat, s.originLon)
-                      ? 'gaode'
-                      : 'esri'
-                    : 'none',
-                )
+                setSatMap((prev) => {
+                  if (prev !== 'none') return 'none';
+                  const saved = loadSatelliteProvider(s.originLat, s.originLon);
+                  return saved === 'none' ? 'esri' : saved;
+                })
               }
             >
               <Globe size={14} />

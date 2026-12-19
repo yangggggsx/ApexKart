@@ -12,6 +12,7 @@ import {
   Flame,
   Globe,
   Layers,
+  Move,
   Pause,
   PenTool,
   Play,
@@ -32,8 +33,11 @@ import {
   loadAllCornerWalls,
   loadCornerWalls,
   loadSatelliteOffset,
+  loadSatelliteProvider,
   saveCornerWalls,
   saveSatelliteOffset,
+  saveSatelliteProvider,
+  subscribeSatelliteOffsetUpdates,
   subscribeTileUpdates,
   type CustomCornerWalls,
   type SatelliteOffset,
@@ -44,17 +48,28 @@ import {
   detectCornerWallsFromSatellite,
   type WallDetectionResult,
 } from '../telemetry/satelliteWallDetector';
-import type { CornerSegment, SessionAnalytics } from '../telemetry/types';
+import { SIM_LAP_NUMBER, type CornerSegment, type SessionAnalytics } from '../telemetry/types';
 import { usePlotSize } from './usePlotSize';
 
-type CompareMode = 'multi' | 'ai';
+export type CompareMode = 'multi' | 'ai';
 type RightTab = 'plan' | 'vehicle';
 type DragHandle = { side: 'inner' | 'outer'; index: number };
+
+export type ActiveLineCompare = {
+  mode: CompareMode;
+  refLapNumber: number;
+  targetLapNumber: number;
+  fastRealLapNumber: number;
+  startS: number;
+  endS: number;
+  label: string;
+};
 
 type Props = {
   session: SessionAnalytics;
   corner: CornerSegment;
   onExportNote?: () => void;
+  onActiveCompareChange?: (pair: ActiveLineCompare) => void;
 };
 
 type DisplayPoint = {
@@ -226,6 +241,8 @@ function computeViewport(
   w: number,
   h: number,
   bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  camZoom = 1,
+  camPan: { dx: number; dy: number } = { dx: 0, dy: 0 },
 ): CanvasViewport {
   const scaleUi = Math.max(0.76, Math.min(1.15, Math.min(w / 820, h / 500)));
   const padX = 48 * scaleUi;
@@ -235,9 +252,9 @@ function computeViewport(
   const drawH = Math.max(100, h - topSpace - bottomSpace);
   const spanX = Math.max(10, bounds.maxX - bounds.minX);
   const spanY = Math.max(10, bounds.maxY - bounds.minY);
-  const scale = Math.min(drawW / spanX, drawH / spanY);
-  const cx = (bounds.minX + bounds.maxX) * 0.5;
-  const cy = (bounds.minY + bounds.maxY) * 0.5;
+  const scale = Math.min(drawW / spanX, drawH / spanY) * camZoom;
+  const cx = (bounds.minX + bounds.maxX) * 0.5 + camPan.dx;
+  const cy = (bounds.minY + bounds.maxY) * 0.5 + camPan.dy;
   const centerScreenY = topSpace + drawH * 0.5;
   return { w, h, cx, cy, scale, centerScreenY, topSpace, bottomSpace };
 }
@@ -301,20 +318,22 @@ function renderCornerFrame(
   refLabel: string,
   targetLabel: string,
   showAllLaps: boolean,
-  lateralMag: number,
   satProvider: SatelliteProvider,
   satOffset: SatelliteOffset,
   wallSource: 'manual' | 'sat_auto' | 'estimated',
   editingWalls: boolean,
+  aligningSat: boolean,
   draftWalls: CustomCornerWalls | null,
   activeHandle: DragHandle | null,
   timeSec: number,
   lockedViewport: CanvasViewport | null,
+  camZoom = 1,
+  camPan: { dx: number; dy: number } = { dx: 0, dy: 0 },
   requireCors = false,
 ): CanvasViewport {
   const scaleUi = Math.max(0.76, Math.min(1.15, Math.min(w / 820, h / 500)));
   // Keep camera frozen during interactive node dragging so the satellite photo doesn't jump under the mouse
-  const vp = lockedViewport ?? computeViewport(w, h, vis.bounds);
+  const vp = lockedViewport ?? computeViewport(w, h, vis.bounds, camZoom, camPan);
 
   const toScreen = (wx: number, wy: number) => ({
     sx: vp.w * 0.5 + (wx - vp.cx) * vp.scale,
@@ -328,7 +347,7 @@ function renderCornerFrame(
   ctx.fillStyle = '#0b0b0c';
   ctx.fillRect(0, 0, w, h);
 
-  const useSatellite = satProvider !== 'none' && lateralMag === 1;
+  const useSatellite = satProvider !== 'none';
   const satStatus = useSatellite
     ? drawSatelliteLayer({
         ctx,
@@ -342,7 +361,7 @@ function renderCornerFrame(
         screenToWorld,
         metersPerPx: 1 / Math.max(0.1, vp.scale),
         requireCors,
-        dimAlpha: editingWalls ? 0.14 : 0.32,
+        dimAlpha: editingWalls || aligningSat ? 0.14 : 0.32,
       })
     : { drawn: 0, loading: 0 };
 
@@ -781,15 +800,42 @@ function buildActionPlan(
   return actions;
 }
 
-export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
+export function CoachLineSimulator({
+  session,
+  corner,
+  onExportNote,
+  onActiveCompareChange,
+}: Props) {
   const [mode, setMode] = useState<CompareMode>('ai');
   const [rightTab, setRightTab] = useState<RightTab>('plan');
   const [linkNext, setLinkNext] = useState<boolean>(false);
   // Default to rendering directly on the real GPS satellite map while keeping physics 100% driven by pure GPS trajectory bounds
-  const [satProvider, setSatProvider] = useState<SatelliteProvider>('esri');
+  const [satProvider, setSatProvider] = useState<SatelliteProvider>(() =>
+    loadSatelliteProvider(session.originLat, session.originLon),
+  );
   const [satOffset, setSatOffset] = useState<SatelliteOffset>(() =>
     loadSatelliteOffset(session.originLat, session.originLon),
   );
+  const [aligningSat, setAligningSat] = useState<boolean>(false);
+  const [draggingSat, setDraggingSat] = useState<boolean>(false);
+  const [draggingPan, setDraggingPan] = useState<boolean>(false);
+  const [camZoom, setCamZoom] = useState<number>(1);
+  const [camPan, setCamPan] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const camRef = useRef({ zoom: 1, pan: { dx: 0, dy: 0 } });
+  camRef.current = { zoom: camZoom, pan: camPan };
+  const dragSatRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    startOffset: SatelliteOffset;
+    scale: number;
+  } | null>(null);
+  const dragPanRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    startPan: { dx: number; dy: number };
+    scale: number;
+  } | null>(null);
+
   const [customWalls, setCustomWalls] = useState<CustomCornerWalls | null>(() =>
     loadCornerWalls(session.originLat, session.originLon, corner.id),
   );
@@ -801,8 +847,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const [tileTick, setTileTick] = useState(0);
 
   const trackWidthM = 7;
-  const [lateralMag, setLateralMag] = useState<number>(1);
-  const [showAllLaps, setShowAllLaps] = useState<boolean>(true);
+  const [showAllLaps, setShowAllLaps] = useState<boolean>(false);
   const [playing, setPlaying] = useState<boolean>(false);
   const [rate, setRate] = useState<number>(0.75);
   const [timeSec, setTimeSec] = useState<number>(0);
@@ -817,7 +862,11 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   useEffect(() => subscribeTileUpdates(() => setTileTick((t) => t + 1)), []);
 
   useEffect(() => {
+    setSatProvider(loadSatelliteProvider(session.originLat, session.originLon));
     setSatOffset(loadSatelliteOffset(session.originLat, session.originLon));
+    return subscribeSatelliteOffsetUpdates(() => {
+      setSatOffset(loadSatelliteOffset(session.originLat, session.originLon));
+    });
   }, [session.originLat, session.originLon]);
 
   const nextCorner = useMemo(() => {
@@ -833,18 +882,19 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   useEffect(() => {
     setCustomWalls(loadCornerWalls(session.originLat, session.originLon, corner.id));
     setEditingWalls(false);
+    setAligningSat(false);
     setActiveHandle(null);
     setLinkNext(false);
+    setCamZoom(1);
+    setCamPan({ dx: 0, dy: 0 });
     lockedViewportRef.current = null;
   }, [session.originLat, session.originLon, corner.id]);
 
-  const nudgeSat = (dx: number, dy: number) => {
-    setSatOffset((prev) => {
-      const next = { dxM: +(prev.dxM + dx).toFixed(2), dyM: +(prev.dyM + dy).toFixed(2) };
-      saveSatelliteOffset(session.originLat, session.originLon, next);
-      return next;
-    });
+  const resetCamera = () => {
+    setCamZoom(1);
+    setCamPan({ dx: 0, dy: 0 });
   };
+
   const resetSatOffset = () => {
     const zero = { dxM: 0, dyM: 0 };
     setSatOffset(zero);
@@ -922,8 +972,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     if (!analysis) return;
     setLapA(analysis.defaultFastLapNumber);
     setLapB(analysis.defaultTargetLapNumber);
-    const baseDur = analysis.realLaps[0]?.durationSec ?? 2;
-    setTimeSec(baseDur * 0.42);
+    setTimeSec(0);
     setPlaying(false);
   }, [
     analysis?.corner.id,
@@ -948,10 +997,37 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     );
   }, [analysis, lapB]);
 
+  // Notify parent so Workbench / Video jump buttons always link to the exact two laps being compared here
+  useEffect(() => {
+    if (!onActiveCompareChange || !analysis || !refLine || !targetLine) return;
+    const fastRealLapNumber = analysis.realLaps[0]?.lapNumber ?? session.bestLapNumber;
+    const startS = Math.max(0, corner.entryS - 18);
+    const endS = linkedNextCorner ? linkedNextCorner.exitS + 18 : corner.exitS + 18;
+    const label = linkedNextCorner ? `${corner.id}–${linkedNextCorner.id}` : corner.id;
+    onActiveCompareChange({
+      mode,
+      refLapNumber: mode === 'ai' ? SIM_LAP_NUMBER : refLine.lapNumber,
+      targetLapNumber: targetLine.lapNumber,
+      fastRealLapNumber,
+      startS,
+      endS,
+      label,
+    });
+  }, [
+    onActiveCompareChange,
+    analysis,
+    refLine,
+    targetLine,
+    mode,
+    corner,
+    linkedNextCorner,
+    session.bestLapNumber,
+  ]);
+
   const vis = useMemo(() => {
     if (!analysis || !refLine || !targetLine) return null;
-    return buildVisualGeometry(analysis, refLine, targetLine, lateralMag);
-  }, [analysis, refLine, targetLine, lateralMag]);
+    return buildVisualGeometry(analysis, refLine, targetLine, 1);
+  }, [analysis, refLine, targetLine]);
 
   const diag = useMemo(() => {
     if (!analysis || !refLine || !targetLine) return null;
@@ -978,9 +1054,41 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     return interpolateByTime(vis.refPts, Math.min(vis.duration, timeSec));
   }, [vis, timeSec]);
 
+  // Non-passive mouse-wheel zoom anchored at cursor position
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      if (editingWalls) return;
+      const vp = viewportRef.current;
+      if (!vp) return;
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const curZoom = camRef.current.zoom;
+      const factor = Math.exp(-e.deltaY * 0.0018);
+      const nextZoom = Math.max(0.55, Math.min(6, +(curZoom * factor).toFixed(4)));
+      if (Math.abs(nextZoom - curZoom) < 1e-4) return;
+      const baseScale = vp.scale / Math.max(0.01, curZoom);
+      const nextScale = baseScale * nextZoom;
+      // Keep the world coordinate under the cursor pinned in place
+      const wx = vp.cx + (sx - vp.w * 0.5) / vp.scale;
+      const wy = vp.cy - (sy - vp.centerScreenY) / vp.scale;
+      const nextCx = wx - (sx - vp.w * 0.5) / nextScale;
+      const nextCy = wy + (sy - vp.centerScreenY) / nextScale;
+      const baseCx = vp.cx - camRef.current.pan.dx;
+      const baseCy = vp.cy - camRef.current.pan.dy;
+      setCamZoom(nextZoom);
+      setCamPan({ dx: nextCx - baseCx, dy: nextCy - baseCy });
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [editingWalls, analysis?.corner.id]);
+
   // Playback loop
   useEffect(() => {
-    if (!playing || !vis || editingWalls) return;
+    if (!playing || !vis || editingWalls || aligningSat) return;
     if (!canvasRef.current?.getContext('2d')) return;
     let raf = 0;
     let last = performance.now();
@@ -995,7 +1103,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, rate, vis, editingWalls]);
+  }, [playing, rate, vis, editingWalls, aligningSat]);
 
   // Draw canvas
   useEffect(() => {
@@ -1023,15 +1131,17 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
       refLabel,
       targetLabel,
       showAllLaps,
-      lateralMag,
       satProvider,
       satOffset,
       wallSource,
       editingWalls,
+      aligningSat,
       editingWalls ? draftWalls : null,
       activeHandle ?? hoverHandle,
       Math.min(vis.duration, timeSec),
       editingWalls ? lockedViewportRef.current : null,
+      camZoom,
+      camPan,
       false,
     );
     ctx.restore();
@@ -1043,11 +1153,11 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     refLabel,
     targetLabel,
     showAllLaps,
-    lateralMag,
     satProvider,
     satOffset,
     wallSource,
     editingWalls,
+    aligningSat,
     draftWalls,
     activeHandle,
     hoverHandle,
@@ -1055,6 +1165,8 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     wrapW,
     wrapH,
     tileTick,
+    camZoom,
+    camPan,
   ]);
 
   const seedEditableWalls = (forceAuto = false): CustomCornerWalls => {
@@ -1093,12 +1205,30 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
 
   const enterWallEditor = () => {
     setPlaying(false);
-    setLateralMag(1);
+    setAligningSat(false);
     setMode('ai');
-    if (satProvider === 'none') setSatProvider('esri');
+    if (satProvider === 'none') {
+      setSatProvider('esri');
+      saveSatelliteProvider(session.originLat, session.originLon, 'esri');
+    }
     lockedViewportRef.current = viewportRef.current;
     setDraftWalls(seedEditableWalls(false));
     setEditingWalls(true);
+  };
+
+  const toggleSatAlignMode = () => {
+    if (aligningSat) {
+      setAligningSat(false);
+      return;
+    }
+    setPlaying(false);
+    setEditingWalls(false);
+    lockedViewportRef.current = null;
+    if (satProvider === 'none') {
+      setSatProvider('esri');
+      saveSatelliteProvider(session.originLat, session.originLon, 'esri');
+    }
+    setAligningSat(true);
   };
 
   const commitWalls = () => {
@@ -1150,7 +1280,34 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!editingWalls) return;
+    if (aligningSat) {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragSatRef.current = {
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startOffset: { ...satOffset },
+        scale: Math.max(0.1, vp.scale),
+      };
+      setDraggingSat(true);
+      return;
+    }
+
+    if (!editingWalls) {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragPanRef.current = {
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPan: { ...camPan },
+        scale: Math.max(0.1, vp.scale),
+      };
+      setDraggingPan(true);
+      return;
+    }
+
     const c = getPointerCoords(e);
     if (!c) return;
     const hit = hitTestHandle(c.sx, c.sy, c.vp);
@@ -1189,7 +1346,27 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!editingWalls) return;
+    if (aligningSat && dragSatRef.current) {
+      const drag = dragSatRef.current;
+      const next: SatelliteOffset = {
+        dxM: +(drag.startOffset.dxM + (e.clientX - drag.startClientX) / drag.scale).toFixed(2),
+        dyM: +(drag.startOffset.dyM - (e.clientY - drag.startClientY) / drag.scale).toFixed(2),
+      };
+      setSatOffset(next);
+      return;
+    }
+
+    if (!editingWalls) {
+      if (dragPanRef.current) {
+        const drag = dragPanRef.current;
+        setCamPan({
+          dx: drag.startPan.dx - (e.clientX - drag.startClientX) / drag.scale,
+          dy: drag.startPan.dy + (e.clientY - drag.startClientY) / drag.scale,
+        });
+      }
+      return;
+    }
+
     const c = getPointerCoords(e);
     if (!c) return;
     if (activeHandle) {
@@ -1204,6 +1381,35 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   };
 
   const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (dragSatRef.current) {
+      const drag = dragSatRef.current;
+      const next: SatelliteOffset = {
+        dxM: +(drag.startOffset.dxM + (e.clientX - drag.startClientX) / drag.scale).toFixed(2),
+        dyM: +(drag.startOffset.dyM - (e.clientY - drag.startClientY) / drag.scale).toFixed(2),
+      };
+      dragSatRef.current = null;
+      setDraggingSat(false);
+      setSatOffset(next);
+      saveSatelliteOffset(session.originLat, session.originLon, next);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+
+    if (dragPanRef.current) {
+      dragPanRef.current = null;
+      setDraggingPan(false);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+
     if (activeHandle) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1215,7 +1421,11 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   };
 
   const handleDoubleClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
-    if (!editingWalls) return;
+    if (aligningSat) return;
+    if (!editingWalls) {
+      resetCamera();
+      return;
+    }
     const c = getPointerCoords(e);
     if (!c) return;
     const hit = hitTestHandle(c.sx, c.sy, c.vp);
@@ -1267,15 +1477,17 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           refLabel,
           targetLabel,
           showAllLaps,
-          lateralMag,
           satProvider,
           satOffset,
           wallSource,
+          false,
           false,
           null,
           null,
           simT,
           null,
+          1,
+          { dx: 0, dy: 0 },
           true,
         );
         await source.add(f / fps, 1 / fps);
@@ -1325,10 +1537,24 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
               AI 走线对比演示 · {linkedNextCorner ? `${corner.id}–${linkedNextCorner.id} 连弯` : corner.name}
             </h3>
             <div className="segmented-tabs">
-              <button aria-pressed={mode === 'multi'} onClick={() => setMode('multi')}>
+              <button
+                aria-pressed={mode === 'multi'}
+                onClick={() => {
+                  setMode('multi');
+                  setTimeSec(0);
+                  setPlaying(false);
+                }}
+              >
                 多圈实跑
               </button>
-              <button aria-pressed={mode === 'ai'} onClick={() => setMode('ai')}>
+              <button
+                aria-pressed={mode === 'ai'}
+                onClick={() => {
+                  setMode('ai');
+                  setTimeSec(0);
+                  setPlaying(false);
+                }}
+              >
                 AI 赛车线
               </button>
             </div>
@@ -1339,6 +1565,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 onClick={() => {
                   if (editingWalls) setEditingWalls(false);
                   setLinkNext((v) => !v);
+                  setTimeSec(0);
+                  setPlaying(false);
+                  resetCamera();
                 }}
                 title={`将 ${corner.id} 与紧邻的 ${nextCorner.id} 连在一起查看全圈连续走线与重心转移衔接`}
               >
@@ -1351,7 +1580,11 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 <select
                   aria-label="选择标杆实跑圈"
                   value={refLine.lapNumber}
-                  onChange={(e) => setLapA(+e.target.value)}
+                  onChange={(e) => {
+                    setLapA(+e.target.value);
+                    setTimeSec(0);
+                    setPlaying(false);
+                  }}
                 >
                   {analysis.realLaps.map((l) => (
                     <option key={l.lapNumber} value={l.lapNumber}>
@@ -1366,7 +1599,11 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
               <select
                 aria-label="选择对比实跑圈"
                 value={targetLine.lapNumber}
-                onChange={(e) => setLapB(+e.target.value)}
+                onChange={(e) => {
+                  setLapB(+e.target.value);
+                  setTimeSec(0);
+                  setPlaying(false);
+                }}
               >
                 {analysis.realLaps.map((l) => (
                   <option key={l.lapNumber} value={l.lapNumber}>
@@ -1386,7 +1623,8 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 onChange={(e) => {
                   const next = e.target.value as SatelliteProvider;
                   setSatProvider(next);
-                  if (next !== 'none') setLateralMag(1);
+                  saveSatelliteProvider(session.originLat, session.originLon, next);
+                  if (next === 'none') setAligningSat(false);
                 }}
               >
                 <option value="esri">Esri 卫星图</option>
@@ -1395,40 +1633,41 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
               </select>
             </label>
 
+            {satProvider !== 'none' && (
+              <button
+                type="button"
+                className={'coach-inline-ctl' + (aligningSat ? ' is-active' : '')}
+                aria-pressed={aligningSat}
+                onClick={toggleSatAlignMode}
+                title="进入底图拖拽模式，用鼠标直接移动卫星图与 GPS 对齐（全赛道与工作台共用同一偏移）"
+              >
+                <Move size={12} />
+                <span>{aligningSat ? '完成对齐' : '对齐底图'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               className={'coach-inline-ctl' + (customWalls || editingWalls ? ' is-active' : '')}
               onClick={() => (editingWalls ? setEditingWalls(false) : enterWallEditor())}
-              title="基于 AI 初建的卫星边界拖拽红/蓝锚点精调真实赛道护栏，永久保存"
+              title="拖拽红/蓝锚点手动精调真实赛道护栏，永久保存"
             >
               <PenTool size={12} />
               <span>{customWalls ? '已定边界' : '微调边界'}</span>
             </button>
 
-            <label className="coach-inline-ctl" title="叠加本场所有有效圈真实 GPS 轨迹（绿快→红慢）">
-              <input
-                type="checkbox"
-                checked={showAllLaps}
-                onChange={(e) => setShowAllLaps(e.target.checked)}
-              />
+            <button
+              type="button"
+              className={'coach-inline-ctl' + (showAllLaps ? ' is-active' : '')}
+              aria-pressed={showAllLaps}
+              onClick={() => setShowAllLaps((v) => !v)}
+              title={`切换叠加本场全部 ${analysis.realLaps.length} 圈真实 GPS 轨迹（绿快→红慢）`}
+            >
               <Layers size={12} />
-              <span>{analysis.realLaps.length}圈</span>
-            </label>
-
-            <div className="segmented-tabs" role="group" aria-label="横向走线差放大倍率">
-              {[1, 2, 3].map((m) => (
-                <button
-                  key={m}
-                  aria-pressed={lateralMag === m}
-                  onClick={() => {
-                    if (editingWalls) setEditingWalls(false);
-                    setLateralMag(m);
-                  }}
-                >
-                  {m}×
-                </button>
-              ))}
-            </div>
+              <span>
+                {showAllLaps ? `隐藏全部走线 (${analysis.realLaps.length})` : '显示全部走线'}
+              </span>
+            </button>
 
             <button
               className="coach-export-btn"
@@ -1449,41 +1688,64 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             onDoubleClick={handleDoubleClick}
             className="w-full h-full block"
             style={{
-              cursor: editingWalls
-                ? activeHandle
+              cursor: aligningSat
+                ? draggingSat
                   ? 'grabbing'
-                  : hoverHandle
-                    ? 'grab'
-                    : 'crosshair'
-                : 'default',
+                  : 'grab'
+                : editingWalls
+                  ? activeHandle
+                    ? 'grabbing'
+                    : hoverHandle
+                      ? 'grab'
+                      : 'crosshair'
+                  : draggingPan
+                    ? 'grabbing'
+                    : 'grab',
             }}
           />
 
-          {/* Compact floating satellite alignment nudge pill */}
-          {satProvider !== 'none' && lateralMag === 1 && !editingWalls && (
-            <div className="sat-nudge-pill" title="微调卫星底图与 GPS 对齐，自动保存并重算 AI 边界">
-              {satDetect.status === 'cors_blocked' && !customWalls && (
-                <button
-                  type="button"
-                  onClick={() => setSatProvider('esri')}
-                  className="text-amber-400 px-1.5"
-                >
-                  切Esri识图
+          {/* Zoom reset badge (mouse wheel zoom + drag pan) */}
+          {!editingWalls && !aligningSat && (Math.abs(camZoom - 1) > 0.02 || Math.abs(camPan.dx) > 0.2 || Math.abs(camPan.dy) > 0.2) && (
+            <div className="sat-nudge-pill" title="滚轮缩放、左键拖动平移、双击或点击复位">
+              <span className="coach-num">{Math.round(camZoom * 100)}%</span>
+              <button type="button" onClick={resetCamera} className="text-amber-400">
+                复位视图
+              </button>
+            </div>
+          )}
+
+          {/* Drag-to-align Satellite Map Banner */}
+          {aligningSat && (
+            <div className="wall-trace-banner">
+              <div className="flex flex-wrap items-center gap-2 text-neutral-200">
+                <span>
+                  按住鼠标直接拖动底图对齐 GPS 轨迹（全赛道弯道与工作台共用偏移 · 东{' '}
+                  <b className="coach-num text-amber-300">
+                    {satOffset.dxM >= 0 ? '+' : ''}
+                    {satOffset.dxM.toFixed(1)}m
+                  </b>{' '}
+                  / 北{' '}
+                  <b className="coach-num text-amber-300">
+                    {satOffset.dyM >= 0 ? '+' : ''}
+                    {satOffset.dyM.toFixed(1)}m
+                  </b>
+                  ）
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(satOffset.dxM !== 0 || satOffset.dyM !== 0) && (
+                  <button type="button" onClick={resetSatOffset} className="text-rose-400">
+                    归零
+                  </button>
+                )}
+                <button type="button" className="is-primary" onClick={() => setAligningSat(false)}>
+                  完成对齐
                 </button>
-              )}
-              <span>对齐底图</span>
-              <button type="button" onClick={() => nudgeSat(-0.5, 0)}>←</button>
-              <button type="button" onClick={() => nudgeSat(0, 0.5)}>↑</button>
-              <button type="button" onClick={() => nudgeSat(0, -0.5)}>↓</button>
-              <button type="button" onClick={() => nudgeSat(0.5, 0)}>→</button>
-              {(satOffset.dxM !== 0 || satOffset.dyM !== 0) && (
-                <button type="button" onClick={resetSatOffset} className="text-amber-400">
-                  归零
-                </button>
-              )}
+              </div>
             </div>
           )}
 
@@ -1531,8 +1793,15 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           <div className="coach-sim-controls">
             <button
               className="coach-play-btn"
-              onClick={() => setPlaying((p) => !p)}
-              aria-label={playing ? '暂停走线动画' : '播放走线动画'}
+              onClick={() => {
+                if (playing) {
+                  setPlaying(false);
+                } else {
+                  setTimeSec(0);
+                  setPlaying(true);
+                }
+              }}
+              aria-label={playing ? '暂停走线动画' : '从头播放走线动画'}
             >
               {playing ? <Pause size={13} /> : <Play size={13} />}
               {playing ? '暂停' : '回放'}
@@ -1587,7 +1856,11 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                       (isRef ? ' is-ref' : '') +
                       (isTgt ? ' is-target' : '')
                     }
-                    onClick={() => setLapB(l.lapNumber)}
+                    onClick={() => {
+                      setLapB(l.lapNumber);
+                      setTimeSec(0);
+                      setPlaying(false);
+                    }}
                     title={`点击将 L${l.lapNumber} 设为黄线对比圈（弯心最低速 ${l.minSpeedKmh.toFixed(1)} km/h）`}
                   >
                     <b>L{l.lapNumber}</b>

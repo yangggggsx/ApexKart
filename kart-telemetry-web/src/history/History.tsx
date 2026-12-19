@@ -4,6 +4,7 @@ import {
   Check,
   Download,
   Flag,
+  MapPinned,
   Pencil,
   Plus,
   Settings,
@@ -17,6 +18,8 @@ import { type Catalog, type Course, type Entry, chronological, rank, validDay } 
 import { edit, remove, renameCourse } from './storage';
 import { reopen, type Loaded } from './useArchive';
 import { Trend, Delta, seconds } from './Trend';
+import { TrackEditor } from '../components/TrackEditor';
+import type { TrackModel } from '../telemetry/trackModel';
 import type { ParseOptions, VboCoordFormat } from '../telemetry/types';
 
 type Props = {
@@ -30,6 +33,8 @@ type Props = {
   onChangeParseOptions?: (next: ParseOptions) => void;
   detectedCoordFormat?: string;
   onDownloadSampleVbo?: () => void;
+  track?: TrackModel;
+  applyTrack?: (t?: TrackModel) => void;
 };
 type Action = (fn: () => Promise<string>) => void;
 
@@ -52,6 +57,8 @@ export function History({
   onChangeParseOptions,
   detectedCoordFormat,
   onDownloadSampleVbo,
+  track,
+  applyTrack,
 }: Props) {
   const [courseId, setCourse] = useState(current?.trackId);
   const [showAllCourses, setShowAllCourses] = useState(false);
@@ -245,6 +252,22 @@ export function History({
             />
           </fieldset>
         </>
+      )}
+
+      {/* Start/Finish & Sector Calibration (moved from AI Coach into Profile Center) */}
+      {track && applyTrack && (
+        <details className="race-panel">
+          <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm font-semibold text-slate-200">
+            <span className="inline-flex items-center gap-2">
+              <MapPinned size={15} className="text-amber-400" />
+              起终点 / 分段校准
+            </span>
+            <span className="text-xs font-normal text-slate-400">当前赛道起终点线与分段点标定</span>
+          </summary>
+          <div className="mt-4">
+            <TrackEditor track={track} apply={applyTrack} active={true} />
+          </div>
+        </details>
       )}
 
       {/* Profile Settings Bar */}

@@ -79,7 +79,7 @@ export default function App() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [region, setRegion] = useState<{ start: number; end: number; name: string }>();
   const [track, setTrack] = useState<TrackModel>();
-  const [coachSubView, setCoachSubView] = useState<CoachSubView>(() =>
+  const [coachSubView] = useState<CoachSubView>(() =>
     window.location.hash === '#review' ? 'matrix' : 'line',
   );
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
@@ -419,6 +419,8 @@ export default function App() {
             }}
             detectedCoordFormat={analytics?.detectedCoordFormat}
             onDownloadSampleVbo={handleDownloadSampleVbo}
+            track={analytics?.track}
+            applyTrack={applyTrack}
           />
         ) : null}
         {activeTab !== 'history' && (library.busy || library.canUpdate) && (
@@ -452,8 +454,7 @@ export default function App() {
             <SavedGates
               apply={(t) => {
                 applyTrack(t);
-                setCoachSubView('track');
-                setActiveTab('coach');
+                setActiveTab('telemetry');
               }}
             />
             <GateRecovery
@@ -508,7 +509,6 @@ export default function App() {
                   setRegion({ start: startS, end: endS, name });
                   setActiveTab('video');
                 }}
-                applyTrack={applyTrack}
               />
             )}
             {activeTab === 'video' && (

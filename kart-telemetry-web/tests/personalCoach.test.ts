@@ -13,7 +13,15 @@ import {
   buildCornerLineAnalysis,
   diagnoseLineComparison,
 } from '../src/telemetry/cornerLineModel';
-import { lonLatToTile, tileToLonLat, wgs84ToGcj02 } from '../src/telemetry/satelliteTiles';
+import {
+  loadSatelliteOffset,
+  lonLatToTile,
+  saveSatelliteOffset,
+  subscribeSatelliteOffsetUpdates,
+  tileToLonLat,
+  trackVenueKey,
+  wgs84ToGcj02,
+} from '../src/telemetry/satelliteTiles';
 import { detectWallsFromImageBuffer } from '../src/telemetry/satelliteWallDetector';
 import { solveFullLapOptimalLine } from '../src/telemetry/fullLapLineSolver';
 import { buildSessionStabilityReport } from '../src/telemetry/stabilityDiagnostics';
@@ -388,6 +396,32 @@ describe('leave-one-out learning and retest isolation', () => {
         expect(l.speedCurve.length).toBe(c.gridS.length);
         expect(l.lossToBestSec).toBeGreaterThanOrEqual(0);
       }
+    }
+  });
+  it('shares one unified satellite alignment offset across the entire venue and notifies subscribers', () => {
+    const store = new Map<string, string>();
+    const prevLS = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    try {
+      let notified = 0;
+      const unsub = subscribeSatelliteOffsetUpdates(() => {
+        notified++;
+      });
+      // Two sessions at the same circuit ~30m apart share the same venue bucket
+      expect(trackVenueKey(30.5812, 114.2214)).toBe(trackVenueKey(30.5815, 114.2211));
+      saveSatelliteOffset(30.5812, 114.2214, { dxM: 2.35, dyM: -1.45 });
+      expect(notified).toBe(1);
+      expect(loadSatelliteOffset(30.5815, 114.2211)).toEqual({ dxM: 2.35, dyM: -1.45 });
+      unsub();
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevLS });
     }
   });
 });
