@@ -1,6 +1,7 @@
 import type { TrackModel } from './trackModel';
 import type { RaceReview, ModelEvidence } from './raceReview';
 import type { VehicleDynamicsModel } from './vehicleDynamics';
+import type { FullLapOptimalLine } from './fullLapLineSolver';
 export type VboCoordFormat = 'auto' | 'racelogic_minutes' | 'ddmm' | 'decimal_deg';
 
 export const SIM_LAP_NUMBER = -1;
@@ -236,6 +237,8 @@ export interface SessionAnalytics {
   sessionGripLimitG: number;
   sessionBrakeLimitG: number;
   vehicleModel: VehicleDynamicsModel;
+  /** Unified 360° pure-GPS-envelope optimal racing line solved with solveUnifiedKartDynamics */
+  fullLapLine?: FullLapOptimalLine | null;
   alignedPoints: AlignedPoint[];
   corners: CornerSegment[];
   insights: CoachingInsight[];

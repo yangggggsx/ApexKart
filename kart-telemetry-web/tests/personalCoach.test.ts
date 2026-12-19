@@ -210,14 +210,13 @@ describe('leave-one-out learning and retest isolation', () => {
         expect(off).toBeLessThanOrEqual(sp.leftEdgeOff + 0.1);
       }
     }
-    // True minimum-curvature AI line stays inside walls, hugs apex more than entry,
-    // and achieves a realistic turning radius & lap physics time without kinks
+    // Pure single-session GPS inner/outer envelope: AI line stays strictly inside proven GPS bounds
+    // (zero fabricated 8m asphalt) and achieves realistic turning radius & unified ODE physics time
     const aiPts = a.aiLine.points;
-    const entryInside = aiPts[0].insideM - a.spine[0].corridorCenterOff * a.insideSign;
-    const apexInside = aiPts[a.apexIdx].insideM - a.spine[a.apexIdx].corridorCenterOff * a.insideSign;
-    expect(entryInside).toBeLessThan(0);
-    expect(apexInside).toBeGreaterThan(0.5);
-    expect(apexInside).toBeGreaterThan(entryInside + 1.0);
+    for (let i = 0; i < aiPts.length; i++) {
+      expect(aiPts[i].offsetM).toBeGreaterThanOrEqual(a.spine[i].rightEdgeOff - 0.1);
+      expect(aiPts[i].offsetM).toBeLessThanOrEqual(a.spine[i].leftEdgeOff + 0.1);
+    }
     expect(a.aiLine.apexRadiusM).toBeGreaterThan(5);
     expect(a.aiLine.apexRadiusM).toBeLessThan(65);
     expect(a.aiLine.durationSec).toBeGreaterThan(a.realLaps[0].durationSec * 0.7);
@@ -327,6 +326,10 @@ describe('leave-one-out learning and retest isolation', () => {
     expect(full).not.toBeNull();
     const fl = full!;
     expect(fl.points.length).toBe(s.alignedPoints.length);
+    expect(fl.boundarySource).toBe('gps-envelope');
+    // Workbench simulated limit lap & AI coach full-lap line are 100% unified (same trajectory + same ODE)
+    expect(s.physicsLimitLapTime).toBeCloseTo(fl.lapTimeSec, 6);
+    expect(s.simulatedLap.lapTime).toBeCloseTo(fl.lapTimeSec, 6);
     // Closed-loop continuity: start and end lateral offsets & positions must connect seamlessly
     const first = fl.points[0];
     const last = fl.points[fl.points.length - 1];

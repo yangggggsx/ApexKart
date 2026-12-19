@@ -49,7 +49,8 @@
 | `v36-ols-accel-smooth-transitions` | `8a6c59b` | **第二十八轮直道 OLS 无偏斜率辨识 + 物理踏板过渡平滑**：改用 `0.7s` 最小二乘速度斜率（OLS `P85`）替代带 GPS 微分噪声的 `0.35s P96` 加速统计（彻底解决「模拟加速比真车快太多」与极速外推过高）；新增 `σ=0.16s` 时域踏板/车身俯仰过渡滤波与 `2.0m` 高斯曲率滤波，彻底消除刹车点 `/\` 尖角、弯心 `\/` 死折角与高速段假 V 形深坑 |
 | `v37-kart-clutch-u-valley` | `6f337cc` | **第二十九轮卡丁车离心离合器动力滞后 + 硬后轴弯中拖滞（真实发卡弯 U 型谷）**：结合 270cc 四冲程卡丁车离心离合器接合惯性与无差速硬后轴侧偏拖滞物理机理，每节从实测弯心出弯自动辨识 **动力响应时间常数 $\tau_{\text{pickup}}$** 与 **非线性弯中拖滞系数 $c_{\text{scrub}}$**，并在三大求解器中引入刹车后飞轮/离合器一阶建压回升状态，将发卡弯尖锐 V 谷还原为贴合真车手感的 U 型谷 |
 | `v38-chicane-scrub-sbend-physics` | `33ffc05` | **第三十轮高速变向假弯（T3→T4 组合弯）侧偏掉速 + S 弯正负曲率保真 + 车速分级离合锁止**：允许高速弯/假弯在满油转向侧偏拖滞大于发动机剩余推力时真实掉速（Pacejka $u_y^3$ 饱和阻力），收紧曲率平滑至 `1.0m` 防 S 弯左右反打 `+κ/-κ` 相互抵消，区分真 S 弯方向反转重心转移上限（`0.78×`），并收紧默认走廊中心线平滑度以尊重 T3 躲路肩几何空间 |
-| `v39-unified-first-principles-ode` | *(最新)* | **第三十一轮彻底移除事后高斯平滑，重构为统一第一性原理状态空间 ODE 求解器**：彻底删除 `smoothVelocityProfileTimeDomain` 事后模糊滤波；在 `vehicleDynamics.ts` 构建唯一统一的 `solveUnifiedKartDynamics`（2 阶梯形积分 + 有限加加速度前瞻最优刹车控制 + 功率-风阻方程 + Pacejka $u_y^3$ 侧偏拖滞 + 车速分级离心离合滞后），工作台模拟圈、全圈 AI 线与单弯分析彻底共用同一套微分方程，所有曲线弧度与谷底均由牛顿动力学自然解出；同步修复高抓地/高速真实 VBOX（25 Hz Road America 280 km/h）上限截断与出弯响应时间去重辨识 |
+| `v39-unified-first-principles-ode` | `633236e` | **第三十一轮彻底移除事后高斯平滑，重构为统一第一性原理状态空间 ODE 求解器**：彻底删除 `smoothVelocityProfileTimeDomain` 事后模糊滤波；在 `vehicleDynamics.ts` 构建唯一统一的 `solveUnifiedKartDynamics`（2 阶梯形积分 + 有限加加速度前瞻最优刹车控制 + 功率-风阻方程 + Pacejka $u_y^3$ 侧偏拖滞 + 车速分级离心离合滞后），工作台模拟圈、全圈 AI 线与单弯分析彻底共用同一套微分方程，所有曲线弧度与谷底均由牛顿动力学自然解出；同步修复高抓地/高速真实 VBOX（25 Hz Road America 280 km/h）上限截断与出弯响应时间去重辨识 |
+| `v40-gps-envelope-unified-line` | *(最新)* | **第三十二轮纯单节 GPS 最内/最外轨包络边界 + 全站轨迹与物理 100% 打通**：彻底把物理赛道边界与卫星底图脱钩——不再凭空虚构 7~8m 假路宽、也不再用有偏移的卫星图像素自动覆盖物理边界，直接以**本节全部有效飞驰圈 GPS 轨迹的最内侧与最外侧**作为真实可行驶边界（天然尊重 T3 躲路肩与 T2 贴墙直道）；并将**工作台模拟圈、遥测曲线、赛道图模拟线、AI 赛车教练绿线、走线动画与导出 MP4 视频** 100% 统一到同一条 GPS 包络内最优轨迹与同一套 ODE 求解器 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 
@@ -387,6 +388,15 @@ git reset --hard v3-video-studio-calibration
 - **无偏去重辨识 + 全级别赛车兼容验证**：
   - `powerPickupLagSec` 改从出弯横 G 开始回正处（`|latG| < 0.72 * latMax`）用原始多普勒车速积分反算，避免把弯道几何弧长重复计入离合器滞后；
   - 消除 `longG` 二次滑窗平滑对制动峰值与刹车 Jerk 的削峰偏差，并放宽物理合理上限以同时兼容 270cc 四冲程卡丁车、两冲程竞赛卡丁车及 280 km/h 真实 25 Hz VBOX 赛车数据（`road-america.vbo` 严格通过 `physicsLimitLapTime <= realPB`）。
+
+### 32. 第三十二轮纯单节 GPS 最内/最外轨包络边界 + 全站轨迹/物理 100% 统一（`v40`）
+- **修改文件**：`src/telemetry/fullLapLineSolver.ts`、`src/telemetry/analyzeSession.ts`、`src/telemetry/cornerLineModel.ts`、`src/telemetry/types.ts`、`src/components/CoachLineSimulator.tsx`、`tests/personalCoach.test.ts`
+- **赛道物理边界与卫星图彻底脱钩**：
+  - [fullLapLineSolver.ts](file:///Users/yangsixiao/Desktop/AI-workspace/codex/AI-Racing-Analyse/kart-telemetry-web/src/telemetry/fullLapLineSolver.ts) 新增 `solveFullLapOptimalLineCore`，沿全圈每个断面直接统计**当前单节所有有效飞驰圈 GPS 轨迹的最内侧与最外侧偏移**作为可行驶边界（带单圈离群跳点剔除与严格包含实跑圈的 1 站抗抖平滑，不再凭空生成 7~8m 假路宽，也不再从已实测的车轮中心轨迹里额外扣减 1.1m 路肩余量）。
+  - AI 赛车教练默认切为「纯 GPS 坐标」视图（`Esri / 高德` 卫星图退回纯视觉参考，不再自动注入卫星识图边界干扰物理计算；手动「微调边界」仍保留为可选覆盖）。
+- **全站「一条轨迹 + 一套物理方程」完全统一**：
+  - `analyzeSession.ts` 直接求解并挂载 `session.fullLapLine`，工作台「模拟圈速」、单圈列表「模拟圈」、遥测曲线（速度/加速度/油门/刹车）、赛道图模拟线、AI 赛车教练绿线、走线动画与导出 MP4 视频 **100% 共用同一条纯 GPS 包络内最优轨迹与同一套第一性原理 ODE**（且对所选基准/目标圈完全不变）。
+  - 同步保留同尺 `sameLineLapTimeSec`（PB 原轨迹 ODE 基准），继续逐弯诚实拆分「纯改走线空间」与「操作节奏空间」。
 
 ---
 

@@ -1,9 +1,16 @@
-import type { DriverState, SessionAnalytics } from './types';
+import type {
+  AlignedPoint,
+  CornerSegment,
+  DriverState,
+  LapData,
+  SessionAnalytics,
+} from './types';
 import type { CustomCornerWalls } from './satelliteTiles';
 import {
   availableBrakeG,
   lateralGripAtSpeed,
   solveUnifiedKartDynamics,
+  type VehicleDynamicsModel,
 } from './vehicleDynamics';
 
 const G_ACCEL = 9.80665;
@@ -47,6 +54,10 @@ export interface FullLapOptimalLine {
   /** Unified closed-loop track left/right corridor boundaries (+left normal) */
   leftEdgeOff: number[];
   rightEdgeOff: number[];
+  /** Whether boundaries are pure single-session GPS inner/outer envelope or include manual wall overrides */
+  boundarySource: 'gps-envelope' | 'custom-override';
+  /** Number of valid flying laps from this session used to construct the GPS envelope */
+  validLapCount: number;
   /** Per-corner honest decomposition: line optimization vs driving execution */
   cornerDecomposition: Record<string, CornerGainDecomposition>;
 }
@@ -172,30 +183,36 @@ function projectCornerWallOntoControl(
  * - Evaluates full-lap cyclic Forward-Backward QSS physics with the session's VehicleDynamicsModel
  *   (2D Friction Ellipse + speed-dependent steady grip + longitudinal & lateral weight-transfer jerk limits).
  */
-export function solveFullLapOptimalLine(
-  session: SessionAnalytics,
-  wallsByCorner: Record<string, CustomCornerWalls> = {},
-  defaultTrackWidthM = 7.0,
-): FullLapOptimalLine | null {
-  const aligned = session.alignedPoints;
+export function solveFullLapOptimalLineCore(params: {
+  aligned: AlignedPoint[];
+  /** Optional PB spine coordinates so the optimal line is invariant to whichever lap is picked as reference */
+  pbSpine?: { x: number; y: number }[];
+  validLaps: LapData[];
+  corners: CornerSegment[];
+  vehicleModel: VehicleDynamicsModel;
+  wallsByCorner?: Record<string, CustomCornerWalls>;
+}): FullLapOptimalLine | null {
+  const { aligned, pbSpine, corners, vehicleModel: model, wallsByCorner = {} } = params;
   const n = aligned.length;
   if (n < 30) return null;
 
   const totalS = Math.max(20, aligned[n - 1].s);
+  const getSpineX = (i: number) => pbSpine?.[i]?.x ?? aligned[i].refX;
+  const getSpineY = (i: number) => pbSpine?.[i]?.y ?? aligned[i].refY;
 
-  // 1. Build closed-loop dense spine with periodic tangents & left normals
+  // 1. Build closed-loop dense spine with periodic tangents & left normals (anchored on PB)
   const spine = aligned.map((p, i) => {
-    const a = aligned[wrap(i - 2, n)];
-    const b = aligned[wrap(i + 2, n)];
-    const dx = b.refX - a.refX;
-    const dy = b.refY - a.refY;
+    const iPrev = wrap(i - 2, n);
+    const iNext = wrap(i + 2, n);
+    const dx = getSpineX(iNext) - getSpineX(iPrev);
+    const dy = getSpineY(iNext) - getSpineY(iPrev);
     const len = Math.hypot(dx, dy) || 1;
     const tx = dx / len;
     const ty = dy / len;
     return {
       s: p.s,
-      x: p.refX,
-      y: p.refY,
+      x: getSpineX(i),
+      y: getSpineY(i),
       tx,
       ty,
       nx: -ty,
@@ -204,18 +221,20 @@ export function solveFullLapOptimalLine(
     };
   });
 
-  // 2. Coarse periodic control grid (~5.5m spacing, 45..170 nodes)
-  const M = clamp(Math.round(totalS / 5.5), 45, Math.min(170, Math.floor(n / 2)));
+  // 2. Coarse periodic control grid (~5.0m spacing, 45..180 nodes)
+  const M = clamp(Math.round(totalS / 5.0), 45, Math.min(180, Math.floor(n / 2)));
   const ctrlIdx = new Array<number>(M);
   for (let k = 0; k < M; k++) {
     ctrlIdx[k] = Math.floor((k * n) / M);
   }
   const ctrl = ctrlIdx.map((idx) => spine[idx]);
 
-  // 3. Measure real multi-lap lateral envelope at each control station from all valid session laps
-  const minOff = new Array<number>(M).fill(0);
-  const maxOff = new Array<number>(M).fill(0);
-  const validLaps = session.laps.filter((l) => l.isValidFlyingLap && l.sessionTag !== 'simulated');
+  // 3. Measure pure single-session GPS inner/outer lateral envelope across all valid flying laps
+  // Decoupled 100% from satellite imagery: only drivable asphalt actually proven by this session's wheels.
+  const stationOffs: number[][] = Array.from({ length: M }, () => [0]);
+  const validLaps = params.validLaps.filter(
+    (l) => l.isValidFlyingLap && l.sessionTag !== 'simulated' && l.sessionTag !== 'external_ref',
+  );
   for (const lap of validLaps) {
     const pts = lap.samples;
     if (pts.length < 15) continue;
@@ -224,7 +243,6 @@ export function solveFullLapOptimalLine(
       const sp = ctrl[k];
       let bestIdx = cursor;
       let bestD2 = Infinity;
-      // Local search window first, fallback global if needed
       const win = k === 0 ? pts.length : 45;
       for (let step = -8; step <= win; step++) {
         const idx = wrap(cursor + step, pts.length);
@@ -244,47 +262,46 @@ export function solveFullLapOptimalLine(
         }
       }
       cursor = bestIdx;
-      if (bestD2 <= 100) {
+      if (bestD2 <= 64) {
         const off = (pts[bestIdx].x - sp.x) * sp.nx + (pts[bestIdx].y - sp.y) * sp.ny;
-        if (off < minOff[k]) minOff[k] = off;
-        if (off > maxOff[k]) maxOff[k] = off;
+        if (Math.abs(off) <= 6.0) {
+          stationOffs[k].push(off);
+        }
       }
     }
   }
 
-  // 4. Construct smooth periodic default track corridor (curvature-aware: apex hugs inside kerb, straights tight on outside)
+  // Extract pure GPS innermost / outermost trajectory bounds at every station (guarding against single-lap GPS spikes)
+  const rawLeft = new Array<number>(M).fill(0);
+  const rawRight = new Array<number>(M).fill(0);
+  for (let k = 0; k < M; k++) {
+    const arr = stationOffs[k].sort((a, b) => a - b);
+    let lo = arr[0];
+    let hi = arr[arr.length - 1];
+    // Reject isolated wild single-lap GPS glitch (> 3.0m outside the 2nd-most-extreme lap)
+    if (arr.length >= 6) {
+      if (arr[1] - lo > 3.0) lo = arr[1];
+      if (hi - arr[arr.length - 2] > 3.0) hi = arr[arr.length - 2];
+    }
+    rawRight[k] = Math.min(0, lo);
+    rawLeft[k] = Math.max(0, hi);
+  }
+
+  // 4. Pure GPS Envelope Corridor: light 1-station continuity smoothing that strictly contains all proven GPS laps
+  // ZERO fabricated 8m asphalt! Kerb dodges (like T3) & tight outer-wall straights (like T2 exit) stay 100% honest.
+  const smoothLeft = smoothCyclic(rawLeft, 1, 1);
+  const smoothRight = smoothCyclic(rawRight, 1, 1);
   const cLeft = new Array<number>(M);
   const cRight = new Array<number>(M);
-  const rawCenter = new Array<number>(M);
-  const halfW = Math.max(defaultTrackWidthM * 0.5, 3.0);
-
+  const isCustomStation = new Uint8Array(M);
   for (let k = 0; k < M; k++) {
-    const sp = ctrl[k];
-    const span = maxOff[k] - minOff[k];
-    const localHalfW = Math.max(halfW, span * 0.5 + 1.0);
-    // Signed curvature (+ left turn -> inside is +n; - right turn -> inside is -n)
-    const turnSign = sp.curvature >= 0 ? 1 : -1;
-    const curvW = clamp(Math.abs(sp.curvature) / 0.045, 0, 1);
-    const centerAtApex =
-      turnSign > 0 ? maxOff[k] + 1.0 - localHalfW : minOff[k] - 1.0 + localHalfW;
-    const centerAtStraight =
-      turnSign > 0 ? minOff[k] - 0.85 + localHalfW : maxOff[k] + 0.85 - localHalfW;
-    rawCenter[k] = curvW * centerAtApex + (1 - curvW) * centerAtStraight;
+    cLeft[k] = Math.max(smoothLeft[k], rawLeft[k]);
+    cRight[k] = Math.min(smoothRight[k], rawRight[k]);
   }
 
-  // Keep corridor center responsive to real chicane/kerb dodges (don't over-smooth across 30m!)
-  const smoothCenter = smoothCyclic(rawCenter, 1, 2);
-  for (let k = 0; k < M; k++) {
-    const localHalfW = Math.max(halfW, (maxOff[k] - minOff[k]) * 0.5 + 1.0);
-    const loC = maxOff[k] + 0.45 - localHalfW;
-    const hiC = minOff[k] - 0.45 + localHalfW;
-    const center = loC <= hiC ? clamp(smoothCenter[k], loC, hiC) : 0.5 * (minOff[k] + maxOff[k]);
-    cLeft[k] = center + localHalfW;
-    cRight[k] = center - localHalfW;
-  }
-
-  // 5. Merge ALL custom / satellite-detected real corner boundaries seamlessly into the full-lap corridor
-  for (const corner of session.corners) {
+  // 5. Optional manual user-edited corner boundaries override ONLY the edited corner stations
+  let hasAnyCustomWall = false;
+  for (const corner of corners) {
     const walls = wallsByCorner[corner.id];
     if (!walls || walls.inner.length < 2 || walls.outer.length < 2) continue;
     const sStart = Math.max(0, corner.entryS - 24);
@@ -302,29 +319,32 @@ export function solveFullLapOptimalLine(
       if (a === undefined || b === undefined) continue;
       const hi = Math.max(a, b);
       const lo = Math.min(a, b);
-      if (hi - lo >= 2.4) {
+      if (hi - lo >= 2.2) {
         cLeft[k] = hi;
         cRight[k] = lo;
+        isCustomStation[k] = 1;
+        hasAnyCustomWall = true;
       }
     }
   }
 
-  // Smooth boundaries gently so custom corner boundaries blend seamlessly into adjacent straights
-  const leftEdgeCtrl = smoothCyclic(cLeft, 1, 1);
-  const rightEdgeCtrl = smoothCyclic(cRight, 1, 1);
+  // Smooth manual-override transitions gently; keep pure GPS envelope exact
+  const leftEdgeCtrl = hasAnyCustomWall ? smoothCyclic(cLeft, 1, 1) : cLeft;
+  const rightEdgeCtrl = hasAnyCustomWall ? smoothCyclic(cRight, 1, 1) : cRight;
 
   const cLo = new Array<number>(M);
   const cHi = new Array<number>(M);
   const c = new Array<number>(M);
   for (let k = 0; k < M; k++) {
-    const wLocal = Math.max(2.6, leftEdgeCtrl[k] - rightEdgeCtrl[k]);
-    const kerbMargin = clamp(wLocal * 0.13, 0.85, 1.15);
-    const lo = rightEdgeCtrl[k] + kerbMargin;
-    const hi = leftEdgeCtrl[k] - kerbMargin;
+    // Pure GPS trajectories are already proven kart-centerline positions -> ZERO kerb margin subtracted!
+    // Manual physical asphalt walls keep a 0.55m kart half-width clearance inside the wall.
+    const margin = isCustomStation[k] ? 0.55 : 0;
+    const lo = rightEdgeCtrl[k] + margin;
+    const hi = leftEdgeCtrl[k] - margin;
     if (lo <= hi) {
       cLo[k] = lo;
       cHi[k] = hi;
-      c[k] = clamp(0, lo, hi); // Start from PB real trajectory clamped inside real walls
+      c[k] = clamp(0, lo, hi); // Start from PB trajectory strictly inside proven GPS bounds
     } else {
       cLo[k] = cHi[k] = c[k] = 0.5 * (leftEdgeCtrl[k] + rightEdgeCtrl[k]);
     }
@@ -448,7 +468,8 @@ export function solveFullLapOptimalLine(
     denseD[i] = lo <= hi ? clamp(rawOff, lo, hi) : 0.5 * (denseLeftOff[i] + denseRightOff[i]);
   }
 
-  const smoothD = smoothCyclic(denseD, 2, 1);
+  const rawSmoothD = smoothCyclic(denseD, 2, 1);
+  const smoothD = rawSmoothD.map((off, i) => clamp(off, denseRightOff[i], denseLeftOff[i]));
   const coords = smoothD.map((off, i) => ({
     s: spine[i].s,
     x: spine[i].x + spine[i].nx * off,
@@ -456,8 +477,7 @@ export function solveFullLapOptimalLine(
     off,
   }));
 
-  // 8. Unified TUMFTM calc_vel_profile Cyclic QSS Solver (with local asphalt grip awareness, zero double-damping)
-  const model = session.vehicleModel;
+  // 8. Unified First-Principles ODE Solver (exact same physics model & solver as Workbench)
   // Non-binding safety ceiling above aerodynamic equilibrium v_term (straights taper asymptotically via a_net(v) -> 0)
   const topSpeedMs = Math.max(
     (model.terminalSpeedKmh * 1.08) / 3.6,
@@ -543,10 +563,18 @@ export function solveFullLapOptimalLine(
     return { vFinal: solved.vMs, axG: solved.axG, times: solved.times, distSum: solved.distSum, signedK, dKds, segDs };
   };
 
-  // Run EXACT same GGV solver on PB's actual path AND on the closed-loop optimal racing line
+  // Run EXACT same unified ODE solver on PB's actual path AND on the closed-loop optimal racing line
   const pbPathCoords = spine.map((sp) => ({ s: sp.s, x: sp.x, y: sp.y, off: 0 }));
   const sameLineRes = solveProfileOnPath(pbPathCoords, true);
-  const optRes = solveProfileOnPath(coords, false);
+  const rawOptRes = solveProfileOnPath(coords, false);
+
+  // Choose whichever physically solved trajectory is strictly faster under the unified ODE so
+  // lapTimeSec and points[n-1].t are always 100% consistent.
+  const sameLineLapTimeSec = sameLineRes.times[n - 1];
+  const useOpt = rawOptRes.times[n - 1] <= sameLineLapTimeSec;
+  const optRes = useOpt ? rawOptRes : sameLineRes;
+  const chosenCoords = useOpt ? coords : pbPathCoords;
+  const lapTimeSec = optRes.times[n - 1];
 
   // Build final FullLapLinePoint array directly from ODE state (vFinal + axG)
   const points: FullLapLinePoint[] = [];
@@ -576,10 +604,10 @@ export function solveFullLapOptimalLine(
     const state: DriverState = braking ? 'braking' : longG > 0.03 ? 'throttle' : 'coasting';
 
     points.push({
-      s: coords[i].s,
-      x: coords[i].x,
-      y: coords[i].y,
-      offsetM: coords[i].off,
+      s: chosenCoords[i].s,
+      x: chosenCoords[i].x,
+      y: chosenCoords[i].y,
+      offsetM: chosenCoords[i].off,
       speedKmh: vFinal[i] * 3.6,
       throttle,
       brake,
@@ -595,7 +623,7 @@ export function solveFullLapOptimalLine(
 
   // Per-corner honest decomposition: pure racing-line gain vs driving-execution gain
   const cornerDecomposition: Record<string, CornerGainDecomposition> = {};
-  for (const corner of session.corners) {
+  for (const corner of corners) {
     let iStart = 0;
     let iEnd = n - 1;
     for (let i = 0; i < n; i++) {
@@ -618,11 +646,6 @@ export function solveFullLapOptimalLine(
     };
   }
 
-  const sameLineLapTimeSec = sameLineRes.times[n - 1];
-  const rawOptLapTimeSec = optRes.times[n - 1];
-  // Enforce physical feasibility: an optimal line within real walls cannot be slower than the same-line PB baseline
-  const lapTimeSec = Math.min(rawOptLapTimeSec, sameLineLapTimeSec);
-
   return {
     lapTimeSec,
     sameLineLapTimeSec,
@@ -631,6 +654,26 @@ export function solveFullLapOptimalLine(
     points,
     leftEdgeOff: denseLeftOff,
     rightEdgeOff: denseRightOff,
+    boundarySource: hasAnyCustomWall ? 'custom-override' : 'gps-envelope',
+    validLapCount: validLaps.length,
     cornerDecomposition,
   };
+}
+
+export function solveFullLapOptimalLine(
+  session: SessionAnalytics,
+  wallsByCorner: Record<string, CustomCornerWalls> = {},
+  _defaultTrackWidthM = 7.0,
+): FullLapOptimalLine | null {
+  // If no manual wall overrides exist and session already computed the unified GPS-envelope optimal line, reuse it!
+  if (Object.keys(wallsByCorner).length === 0 && session.fullLapLine) {
+    return session.fullLapLine;
+  }
+  return solveFullLapOptimalLineCore({
+    aligned: session.alignedPoints,
+    validLaps: session.laps,
+    corners: session.corners,
+    vehicleModel: session.vehicleModel,
+    wallsByCorner,
+  });
 }

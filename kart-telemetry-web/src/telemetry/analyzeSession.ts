@@ -10,6 +10,10 @@ import {
 import { processSessionPhysics } from './physics';
 import { estimateSessionLimits, solvePhysicsLimitLap } from './physicsLimitSolver';
 import {
+  solveFullLapOptimalLineCore,
+  type FullLapOptimalLine,
+} from './fullLapLineSolver';
+import {
   AlignedPoint,
   CornerSegment,
   DriverState,
@@ -76,6 +80,7 @@ function buildSimulatedLapAndGrid(
   lapTime: number,
   brakeLimitG: number,
   accelEnvelope: { speedKmh: number; maxLongG: number }[],
+  fullLapLine?: FullLapOptimalLine | null,
 ) {
   const n = aligned.length;
   const maxSpd = Math.max(40, ...aligned.map((p) => p.idealSpeedKmh));
@@ -100,7 +105,29 @@ function buildSimulatedLapAndGrid(
   let maxBrakeG = 0;
   let maxAccelG = 0;
 
+  const useFullLap = fullLapLine && fullLapLine.points.length === n;
+
   const grid = aligned.map((p, i) => {
+    if (useFullLap) {
+      const fp = fullLapLine.points[i];
+      if (fp.speedKmh < minSpeed) minSpeed = fp.speedKmh;
+      if (fp.speedKmh > maxSpeed) maxSpeed = fp.speedKmh;
+      if (Math.abs(fp.latG) > maxLatG) maxLatG = Math.abs(fp.latG);
+      if (fp.longG < -maxBrakeG) maxBrakeG = -fp.longG;
+      if (fp.longG > maxAccelG) maxAccelG = fp.longG;
+      return {
+        time: fp.t,
+        x: fp.x,
+        y: fp.y,
+        speedKmh: fp.speedKmh,
+        longG: fp.longG,
+        latG: fp.latG,
+        throttle: fp.throttle,
+        brake: fp.brake,
+        state: fp.state,
+      };
+    }
+
     const v = p.idealSpeedKmh / 3.6;
     const prev = aligned[Math.max(0, i - 1)];
     const next = aligned[Math.min(n - 1, i + 1)];
@@ -147,7 +174,7 @@ function buildSimulatedLapAndGrid(
     };
   });
 
-  const distanceM = aligned.at(-1)?.s ?? 0;
+  const distanceM = useFullLap ? fullLapLine.totalDistanceM : aligned.at(-1)?.s ?? 0;
   const simulatedLap: LapData = {
     lapNumber: SIM_LAP_NUMBER,
     sessionTag: 'simulated',
@@ -319,22 +346,71 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
   const vehicleModel = limits.vehicleModel;
   const accelEnvelope = vehicleModel.accelCurve;
 
-  const solved = solvePhysicsLimitLap({
+  const pbProj =
+    projectedPool.find((p) => p.lapNumber === fastestCurrent.lapNumber)?.grid ??
+    projectedPool[0].grid;
+
+  const solvedPb = solvePhysicsLimitLap({
     alignedPoints: rawAligned,
     corners: rawCorners,
     accelEnvelope,
     ...limits,
   });
 
-  const pbProj =
-    projectedPool.find((p) => p.lapNumber === fastestCurrent.lapNumber)?.grid ??
-    projectedPool[0].grid;
+  // Solve ONE unified 360° optimal racing line strictly inside this session's pure GPS inner/outer envelope,
+  // running the exact same first-principles ODE (solveUnifiedKartDynamics) for Workbench AND AI Coach!
+  const fullLapLine = solveFullLapOptimalLineCore({
+    aligned: solvedPb.alignedPoints,
+    pbSpine: pbProj,
+    validLaps: currentPool,
+    corners: solvedPb.corners,
+    vehicleModel,
+    wallsByCorner: {},
+  });
+
+  const unifiedPhysicsLimitLapTime = fullLapLine?.lapTimeSec ?? solvedPb.physicsLimitLapTime;
+  const unifiedAligned =
+    fullLapLine && fullLapLine.points.length === solvedPb.alignedPoints.length
+      ? solvedPb.alignedPoints.map((p, i) => ({
+          ...p,
+          idealSpeedKmh: fullLapLine.points[i].speedKmh,
+          idealTime: fullLapLine.points[i].t,
+        }))
+      : solvedPb.alignedPoints;
+
+  const unifiedCorners =
+    fullLapLine && fullLapLine.points.length === solvedPb.alignedPoints.length
+      ? solvedPb.corners.map((c) => {
+          const slice = unifiedAligned.filter((p) => p.s >= c.entryS && p.s <= c.exitS);
+          if (slice.length < 3) return c;
+          const targetT = slice[slice.length - 1].targetTime - slice[0].targetTime;
+          const idealT = slice[slice.length - 1].idealTime - slice[0].idealTime;
+          let idealMin = Infinity;
+          for (const pt of slice) {
+            if (pt.idealSpeedKmh < idealMin) idealMin = pt.idealSpeedKmh;
+          }
+          return {
+            ...c,
+            idealMinSpeedKmh: Number.isFinite(idealMin) ? idealMin : c.idealMinSpeedKmh,
+            idealExitSpeedKmh: slice[slice.length - 1].idealSpeedKmh,
+            physicsPotentialSeconds: Math.max(0, targetT - idealT),
+          };
+        })
+      : solvedPb.corners;
+
+  const solved = {
+    alignedPoints: unifiedAligned,
+    corners: unifiedCorners,
+    physicsLimitLapTime: unifiedPhysicsLimitLapTime,
+  };
+
   const { simulatedLap, simGrid } = buildSimulatedLapAndGrid(
     solved.alignedPoints,
     pbProj,
     solved.physicsLimitLapTime,
     limits.sessionBrakeLimitG,
     accelEnvelope,
+    fullLapLine,
   );
 
   let finalAligned = solved.alignedPoints;
@@ -420,6 +496,7 @@ export function runFullAnalysis(config: AnalysisConfig): SessionAnalytics {
     sessionGripLimitG: limits.sessionGripLimitG,
     sessionBrakeLimitG: limits.sessionBrakeLimitG,
     vehicleModel,
+    fullLapLine,
     alignedPoints: finalAligned,
     corners: finalCorners,
     insights,

@@ -621,15 +621,9 @@ function renderCornerFrame(
     ctx.fillStyle = '#d4d4d8';
     const wallTag =
       wallSource === 'manual'
-        ? `已精调真实赛道模型（均宽 ${analysis.trackWidthM.toFixed(1)}m）`
-        : wallSource === 'sat_auto'
-          ? `AI 初建卫星边界（均宽 ${analysis.trackWidthM.toFixed(1)}m · 可点「微调边界」拖拽精修）`
-          : satVisible
-            ? '卫星底图已叠加（可点「微调边界」建立赛道模型）'
-            : satStatus.loading > 0
-              ? '正在加载真实卫星图并初建边界…'
-              : `实跑分散 ${analysis.realSpreadM.toFixed(1)} m`;
-    ctx.fillText(`${wallTag} · ${analysis.realLaps.length} 圈`, 14 * scaleUi, 19 * scaleUi);
+        ? `手动精调边界（均宽 ${analysis.trackWidthM.toFixed(1)}m）`
+        : `纯 GPS 实测包络（最内~最外轨 · 均宽 ${analysis.trackWidthM.toFixed(1)}m）`;
+    ctx.fillText(`${wallTag} · 本节 ${analysis.realLaps.length} 圈`, 14 * scaleUi, 19 * scaleUi);
 
     // Bottom HUD strip
     const hudY = h - 48 * scaleUi;
@@ -803,7 +797,8 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const [mode, setMode] = useState<CompareMode>('ai');
   const [rightTab, setRightTab] = useState<RightTab>('plan');
   const [linkNext, setLinkNext] = useState<boolean>(false);
-  const [satProvider, setSatProvider] = useState<SatelliteProvider>('esri');
+  // Default to pure GPS coordinate view (100% decoupled from satellite imagery; satellite maps remain optional visual backdrops)
+  const [satProvider, setSatProvider] = useState<SatelliteProvider>('none');
   const [satOffset, setSatOffset] = useState<SatelliteOffset>(() =>
     loadSatelliteOffset(session.originLat, session.originLon),
   );
@@ -817,7 +812,7 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
   const lockedViewportRef = useRef<CanvasViewport | null>(null);
   const [tileTick, setTileTick] = useState(0);
 
-  const [trackWidthM, setTrackWidthM] = useState<number>(7);
+  const trackWidthM = 7;
   const [lateralMag, setLateralMag] = useState<number>(1);
   const [showAllLaps, setShowAllLaps] = useState<boolean>(true);
   const [playing, setPlaying] = useState<boolean>(false);
@@ -894,19 +889,16 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     tileTick,
   ]);
 
-  // While editing walls, live-preview the AI racing line inside draftWalls!
+  // Pure GPS inner/outer envelope is the default physics boundary (100% decoupled from satellite imagery).
+  // Manual walls ONLY take effect when the user explicitly edits or saves custom boundaries.
   const effectiveWalls =
     editingWalls && draftWalls.inner.length >= 2 && draftWalls.outer.length >= 2
       ? draftWalls
-      : customWalls ?? satDetect.walls ?? null;
+      : customWalls ?? null;
 
-  const wallSource: 'manual' | 'sat_auto' | 'estimated' = customWalls
-    ? 'manual'
-    : satDetect.walls
-      ? 'sat_auto'
-      : 'estimated';
+  const wallSource: 'manual' | 'sat_auto' | 'estimated' = customWalls ? 'manual' : 'estimated';
 
-  // Build ONE continuous closed-loop full-lap racing line across all corners (with lateral weight transfer)
+  // Reuse the unified single-session GPS-envelope full-lap line from session when no manual wall overrides exist
   const fullLapLine = useMemo(() => {
     const allSaved = loadAllCornerWalls(
       session.originLat,
@@ -915,6 +907,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
     );
     if (effectiveWalls) {
       allSaved[corner.id] = effectiveWalls;
+    }
+    if (Object.keys(allSaved).length === 0 && session.fullLapLine) {
+      return session.fullLapLine;
     }
     return solveFullLapOptimalLine(session, allSaved, trackWidthM);
   }, [session, corner.id, effectiveWalls, trackWidthM]);
@@ -1395,10 +1390,10 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <label className="coach-inline-ctl" title="切换真实卫星底图源（Esri 支持 AI 自动识图）">
+            <label className="coach-inline-ctl" title="纯视觉参考底图（已与物理边界完全脱钩，不会影响 AI 赛车线计算）">
               <Globe size={12} className="text-sky-400" />
               <select
-                aria-label="真实卫星地图"
+                aria-label="参考底图"
                 value={satProvider}
                 onChange={(e) => {
                   const next = e.target.value as SatelliteProvider;
@@ -1406,9 +1401,9 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                   if (next !== 'none') setLateralMag(1);
                 }}
               >
-                <option value="esri">Esri 卫星</option>
-                <option value="gaode">高德卫星</option>
-                <option value="none">纯黑底图</option>
+                <option value="none">纯 GPS 坐标</option>
+                <option value="esri">Esri 卫星参考</option>
+                <option value="gaode">高德卫星参考</option>
               </select>
             </label>
 
@@ -1446,23 +1441,6 @@ export function CoachLineSimulator({ session, corner, onExportNote }: Props) {
                 </button>
               ))}
             </div>
-
-            {!customWalls && satProvider === 'none' && (
-              <label className="coach-inline-ctl" title="按实际赛道宽度微调底图">
-                <span>宽</span>
-                <select
-                  aria-label="赛道宽度"
-                  value={trackWidthM}
-                  onChange={(e) => setTrackWidthM(+e.target.value)}
-                >
-                  {[6, 7, 8, 10].map((w) => (
-                    <option key={w} value={w}>
-                      {w}m
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
 
             <button
               className="coach-export-btn"

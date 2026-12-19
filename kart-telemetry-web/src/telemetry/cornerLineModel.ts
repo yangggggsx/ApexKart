@@ -384,14 +384,17 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
 function solveGeometricAiLine(
   spine: SpineSample[],
   insideSign: 1 | -1,
-  trackWidthM: number,
+  _trackWidthM: number,
   entryIdx: number,
   exitIdx: number,
   session: SessionAnalytics,
   bestRealLap: ProjectedLapLine,
+  hasCustomWalls = false,
 ): ProjectedLapLine {
   const n = spine.length;
-  const kerbMargin = clamp(trackWidthM * 0.13, 0.85, 1.15);
+  // Pure GPS envelope bounds are already proven kart-centerline trajectories (0m margin);
+  // manual physical asphalt walls keep a 0.55m half-kart clearance inside the wall.
+  const kerbMargin = hasCustomWalls ? 0.55 : 0;
 
   const lo = new Array<number>(n);
   const hi = new Array<number>(n);
@@ -841,48 +844,50 @@ export function buildCornerLineAnalysis(
       };
     });
     trackWidthM = widthSum / n;
-  } else {
-    const halfW = trackWidthM * 0.5;
-    const cornerLenS = Math.max(14, corner.exitS - corner.entryS);
-    const sigma = Math.max(10, cornerLenS * 0.48);
-
-    // Position asphalt corridor realistically: apex hugs inside kerb; straight outer wall sits tight
-    // against tightly-parallel exit/entry trajectories so we don't invent road beyond real barriers.
-    const rawCenterInside = new Array<number>(n);
-    for (let i = 0; i < n; i++) {
-      const ds = rawSpine[i].s - corner.apexS;
-      const apexW = Math.exp(-0.5 * (ds / sigma) * (ds / sigma));
-      const centerAtApex = innerEnv[i] + 1.05 - halfW;
-      const centerAtStraight = outerEnv[i] - 0.85 + halfW;
-      rawCenterInside[i] = apexW * centerAtApex + (1 - apexW) * centerAtStraight;
-    }
-
-    let smoothCenterInside = smoothArray(rawCenterInside, Math.max(4, Math.floor(n / 7)), 3);
-    // Guarantee every real GPS lap stays comfortably inside the asphalt edges
-    for (let i = 0; i < n; i++) {
-      const minCenter = innerEnv[i] + 0.65 - halfW;
-      const maxCenter = outerEnv[i] - 0.65 + halfW;
-      if (minCenter <= maxCenter) {
-        smoothCenterInside[i] = clamp(smoothCenterInside[i], minCenter, maxCenter);
-      } else {
-        smoothCenterInside[i] = 0.5 * (innerEnv[i] + outerEnv[i]);
-      }
-    }
-    smoothCenterInside = smoothArray(smoothCenterInside, 2, 1);
-
+  } else if (fullLapLine && fullLapLine.points.length === session.alignedPoints.length) {
+    // Pure single-session GPS inner/outer trajectory envelope directly from the unified full-lap solver
+    // (100% decoupled from satellite imagery; ZERO fabricated 8m asphalt!)
+    let widthSum = 0;
     spine = rawSpine.map((sp, i) => {
-      const cOff = smoothCenterInside[i] * insideSign;
-      const innerEdgeOff = (smoothCenterInside[i] + halfW) * insideSign;
-      const outerEdgeOff = (smoothCenterInside[i] - halfW) * insideSign;
+      const gIdx = sliceIndices[i];
+      const leftOff = fullLapLine.leftEdgeOff[gIdx] ?? innerEnv[i] * insideSign;
+      const rightOff = fullLapLine.rightEdgeOff[gIdx] ?? outerEnv[i] * insideSign;
+      const hi = Math.max(leftOff, rightOff);
+      const lo = Math.min(leftOff, rightOff);
+      widthSum += hi - lo;
+      const innerEdgeOff = insideSign > 0 ? hi : lo;
+      const outerEdgeOff = insideSign > 0 ? lo : hi;
       return {
         ...sp,
-        corridorCenterOff: cOff,
+        corridorCenterOff: 0.5 * (hi + lo),
+        leftEdgeOff: hi,
+        rightEdgeOff: lo,
+        innerEdgeOff,
+        outerEdgeOff,
+      };
+    });
+    trackWidthM = Math.max(0.8, widthSum / n);
+  } else {
+    // Standalone corner fallback: pure single-session GPS inner/outer trajectory envelope
+    const smoothIn = smoothArray(innerEnv, 2, 1);
+    const smoothOut = smoothArray(outerEnv, 2, 1);
+    let widthSum = 0;
+    spine = rawSpine.map((sp, i) => {
+      const inVal = Math.max(smoothIn[i], innerEnv[i]);
+      const outVal = Math.min(smoothOut[i], outerEnv[i]);
+      widthSum += Math.max(0, inVal - outVal);
+      const innerEdgeOff = inVal * insideSign;
+      const outerEdgeOff = outVal * insideSign;
+      return {
+        ...sp,
+        corridorCenterOff: 0.5 * (innerEdgeOff + outerEdgeOff),
         leftEdgeOff: Math.max(innerEdgeOff, outerEdgeOff),
         rightEdgeOff: Math.min(innerEdgeOff, outerEdgeOff),
         innerEdgeOff,
         outerEdgeOff,
       };
     });
+    trackWidthM = Math.max(0.8, widthSum / n);
   }
 
   const bestReal = realLaps[0];
@@ -938,6 +943,7 @@ export function buildCornerLineAnalysis(
       exitIdx,
       session,
       bestReal,
+      hasCustomWalls,
     );
   }
 
