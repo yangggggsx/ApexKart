@@ -38,7 +38,8 @@ it('mounts directly on workbench, switches reference, opens AI coach and profile
     expect(el.textContent).toContain('本场有效圈 5/5');
     expect(el.textContent).toContain('PB L3');
     expect(el.textContent).toContain('模拟圈速');
-    await act(async () => el.querySelectorAll('tbody tr')[1].querySelector('button')!.click());
+    // Row 0 is simulated lap, Row 1 is L1, Row 2 is L2
+    await act(async () => el.querySelectorAll('tbody tr')[2].querySelector('button')!.click());
     expect(el.textContent).toContain('基准圈 (L2)');
     expect(el.textContent).toContain('Delta');
     await clickText('AI 赛车教练');

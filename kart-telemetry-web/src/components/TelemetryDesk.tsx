@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { Flag, Crosshair, Maximize2, Minimize2 } from 'lucide-react';
-import { GGDiagram } from './GGDiagram';
 import { TelemetryCharts, type TelemetryChannel } from './TelemetryCharts';
 import { TrackMapCanvas } from './TrackMapCanvas';
 import { SIM_LAP_NUMBER, type SessionAnalytics } from '../telemetry/types';
@@ -68,7 +67,6 @@ export function TelemetryDesk({
     hover(null);
     select(id);
   };
-  const [ideal, setIdeal] = useState(true);
   const [expanded, expand] = useState(false);
   const [channels, setChannels] = useState<TelemetryChannel[]>(() => {
     try {
@@ -95,8 +93,7 @@ export function TelemetryDesk({
     });
   };
   const maxDelta = Math.max(0.01, ...s.corners.map((c) => Math.abs(c.deltaSeconds)));
-  const allTableLaps = [...s.laps, s.simulatedLap];
-  const target = allTableLaps.find((l) => l.lapNumber === s.targetLapNumber) ?? s.laps[0];
+  const allTableLaps = [s.simulatedLap, ...s.laps];
   const local = s.laps.filter((l) => l.sessionTag === 'current');
   const turn = s.corners.find((c) => c.id === focus);
   const point =
@@ -278,10 +275,6 @@ export function TelemetryDesk({
               <i />
               {label(s.targetLapNumber)} 分析
             </span>
-            <label title="显示模拟速度线">
-              <input type="checkbox" checked={ideal} onChange={(e) => setIdeal(e.target.checked)} />
-              模拟速度
-            </label>
           </div>
         </div>
         <div className="chart-area">
@@ -292,7 +285,7 @@ export function TelemetryDesk({
             focusedCornerId={focus}
             referenceLapNumber={s.referenceLapNumber}
             targetLapNumber={s.targetLapNumber}
-            showIdealSpeed={ideal}
+            showIdealSpeed={false}
             channels={channels}
             onHoverS={hover}
           />
@@ -303,7 +296,6 @@ export function TelemetryDesk({
               <Crosshair size={14} />
               <span className="sky">基准 {point.refSpeedKmh.toFixed(1)} km/h</span>
               <span className="amber">分析 {point.targetSpeedKmh.toFixed(1)} km/h</span>
-              {ideal && <span className="mint">模拟 {point.idealSpeedKmh.toFixed(1)} km/h</span>}
               <span>Δ {signed(point.deltaT)} s</span>
               <span>
                 走线 {point.lateralOffsetM >= 0 ? '偏左' : '偏右'}{' '}
@@ -311,25 +303,6 @@ export function TelemetryDesk({
               </span>
             </>
           )}
-        </div>
-      </section>
-      <section className="instrument forces">
-        <div className="instrument-head">
-          <h2>G-G 图</h2>
-        </div>
-        <div className="grip-row">
-          <GGDiagram alignedPoints={s.alignedPoints} activeS={cursor} />
-          <dl>
-            <dt>最大横向</dt>
-            <dd>{s.sessionGripLimitG.toFixed(2)} g</dd>
-            <dt>最大制动</dt>
-            <dd>{s.sessionBrakeLimitG.toFixed(2)} g</dd>
-            <dt>单圈滑行</dt>
-            <dd>
-              {target.coastingSeconds.toFixed(2)} s{' '}
-              <small>{(target.coastingRatio * 100).toFixed(1)}%</small>
-            </dd>
-          </dl>
         </div>
       </section>
       <section className="instrument corner-summary">
@@ -342,8 +315,6 @@ export function TelemetryDesk({
               <div className="sector-labels">
                 <span>弯号</span>
                 <span>时间差 (s)</span>
-                <span>横向比</span>
-                <span>模拟差 (s)</span>
               </div>
               {s.corners.map((c) => (
                 <button
@@ -368,14 +339,12 @@ export function TelemetryDesk({
                   <span className={c.deltaSeconds > 0 ? 'rose' : 'mint'}>
                     {signed(c.deltaSeconds)}
                   </span>
-                  <span>{c.gripUtilizationPct}%</span>
-                  <span>{c.physicsPotentialSec.toFixed(2)}</span>
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          <p className="p-5">尚未识别弯道，可到专业分析编辑赛道模板。</p>
+          <p className="p-4 text-xs text-neutral-400">尚未识别弯道，可到弯道分析编辑赛道模板。</p>
         )}
       </section>
     </div>
