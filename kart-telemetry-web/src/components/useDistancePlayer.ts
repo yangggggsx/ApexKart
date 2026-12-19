@@ -28,10 +28,13 @@ export function useDistancePlayer(
   function align() {
     const a = left.current,
       b = right.current;
-    if (a && a.readyState >= 1) a.currentTime = ref.timeAt(pos.current);
-    if (b && b.readyState >= 1) b.currentTime = target.timeAt(pos.current);
+    if (a && a.readyState >= 1) a.currentTime = Math.max(0, ref.timeAt(pos.current));
+    if (b && b.readyState >= 1) b.currentTime = Math.max(0, target.timeAt(pos.current));
     setSkew(0);
   }
+  useEffect(() => {
+    if (!playing && live) align();
+  }, [ref, target, live, playing]);
   function seek(value: number) {
     setPlaying(false);
     left.current?.pause();

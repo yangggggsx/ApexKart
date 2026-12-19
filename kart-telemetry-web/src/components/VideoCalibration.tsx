@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Pause, Play, Upload } from 'lucide-react';
 import { calibrate, type Anchor, type Clock, type Side } from '../telemetry/distanceVideo';
-import type { LapData } from '../telemetry/types';
+import type { AlignedPoint, CornerSegment, LapData } from '../telemetry/types';
 
 export type Clip = {
   file: File;
@@ -70,16 +70,70 @@ const fmtTime = (t: number) => {
   return `${mins}:${secs.toFixed(3).padStart(6, '0')}`;
 };
 
+function findCornerApexSessionTime(
+  lap: LapData,
+  corner: CornerSegment,
+  alignedPoints: AlignedPoint[],
+): { time: number; x: number; y: number } {
+  const refPt = alignedPoints.reduce((best, p) =>
+    Math.abs(p.s - corner.apexS) < Math.abs(best.s - corner.apexS) ? p : best,
+  );
+  const samples = lap.samples;
+  if (samples.length < 3) {
+    return { time: lap.startTime + refPt.refTime, x: refPt.refX, y: refPt.refY };
+  }
+  let bestIdx = 0;
+  let bestD2 = Infinity;
+  for (let i = 0; i < samples.length; i++) {
+    const dx = samples[i].x - refPt.refX;
+    const dy = samples[i].y - refPt.refY;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestIdx = i;
+    }
+  }
+  // Sub-sample projection onto neighboring segment for precision
+  let bestTime = samples[bestIdx].time;
+  let bestX = samples[bestIdx].x;
+  let bestY = samples[bestIdx].y;
+  let subBestD2 = bestD2;
+  for (const seg of [bestIdx - 1, bestIdx]) {
+    if (seg < 0 || seg >= samples.length - 1) continue;
+    const a = samples[seg];
+    const b = samples[seg + 1];
+    const vx = b.x - a.x;
+    const vy = b.y - a.y;
+    const len2 = vx * vx + vy * vy;
+    if (len2 < 1e-6) continue;
+    const u = Math.max(0, Math.min(1, ((refPt.refX - a.x) * vx + (refPt.refY - a.y) * vy) / len2));
+    const px = a.x + vx * u;
+    const py = a.y + vy * u;
+    const d2 = (px - refPt.refX) ** 2 + (py - refPt.refY) ** 2;
+    if (d2 < subBestD2) {
+      subBestD2 = d2;
+      bestTime = a.time + (b.time - a.time) * u;
+      bestX = px;
+      bestY = py;
+    }
+  }
+  return { time: bestTime, x: bestX, y: bestY };
+}
+
 export function Alignment({
   files,
   side,
   laps,
+  corners = [],
+  alignedPoints = [],
   selected,
   close,
 }: {
   files: Recordings;
   side: Side;
   laps: LapData[];
+  corners?: CornerSegment[];
+  alignedPoints?: AlignedPoint[];
   selected: number;
   close: () => void;
 }) {
@@ -88,7 +142,7 @@ export function Alignment({
   // Default to the first valid lap (L1) for intuitive alignment
   const firstLapNum = laps[0]?.lapNumber ?? selected;
   const [lapNum, setLap] = useState(firstLapNum);
-  const [finish, setFinish] = useState(false);
+  const [anchorKind, setAnchorKind] = useState<string>('start');
   const [now, setNow] = useState(0);
   const [duration, setDuration] = useState(0);
   const [fineCenter, setFineCenter] = useState(0);
@@ -99,6 +153,87 @@ export function Alignment({
   const [error, setError] = useState('');
   const [ready, setReady] = useState(false);
   const lap = laps.find((l) => l.lapNumber === lapNum) ?? laps[0];
+
+  const anchorTarget = useMemo(() => {
+    if (anchorKind === 'start') {
+      const p0 = lap.samples[0] ?? alignedPoints[0];
+      return {
+        label: '起点',
+        sessionTime: lap.startTime,
+        x: p0 && 'x' in p0 ? p0.x : alignedPoints[0]?.refX ?? 0,
+        y: p0 && 'y' in p0 ? p0.y : alignedPoints[0]?.refY ?? 0,
+      };
+    }
+    if (anchorKind === 'end') {
+      const pe = lap.samples[lap.samples.length - 1];
+      return {
+        label: '终点',
+        sessionTime: lap.endTime,
+        x: pe?.x ?? alignedPoints.at(-1)?.refX ?? 0,
+        y: pe?.y ?? alignedPoints.at(-1)?.refY ?? 0,
+      };
+    }
+    const cid = anchorKind.replace(/^corner:/, '');
+    const corner = corners.find((c) => c.id === cid);
+    if (corner && alignedPoints.length > 0) {
+      const hit = findCornerApexSessionTime(lap, corner, alignedPoints);
+      return {
+        label: `${corner.name} 弯心`,
+        sessionTime: hit.time,
+        x: hit.x,
+        y: hit.y,
+      };
+    }
+    return {
+      label: '起点',
+      sessionTime: lap.startTime,
+      x: alignedPoints[0]?.refX ?? 0,
+      y: alignedPoints[0]?.refY ?? 0,
+    };
+  }, [anchorKind, lap, corners, alignedPoints]);
+
+  const previewMap = useMemo(() => {
+    if (alignedPoints.length < 4) return null;
+    const pts = alignedPoints.filter((_, i) => i % 2 === 0 || i === alignedPoints.length - 1);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.refX < minX) minX = p.refX;
+      if (p.refX > maxX) maxX = p.refX;
+      if (p.refY < minY) minY = p.refY;
+      if (p.refY > maxY) maxY = p.refY;
+    }
+    const W = 240;
+    const H = 104;
+    const pad = 14;
+    const scale = Math.min(
+      (W - pad * 2) / Math.max(10, maxX - minX),
+      (H - pad * 2) / Math.max(10, maxY - minY),
+    );
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const mx = (x: number) => W * 0.5 + (x - cx) * scale;
+    const my = (y: number) => H * 0.5 - (y - cy) * scale;
+    return {
+      W,
+      H,
+      path: pts
+        .map((p, i) => `${i === 0 ? 'M' : 'L'}${mx(p.refX).toFixed(1)},${my(p.refY).toFixed(1)}`)
+        .join(' '),
+      ax: mx(anchorTarget.x),
+      ay: my(anchorTarget.y),
+    };
+  }, [alignedPoints, anchorTarget.x, anchorTarget.y]);
+
+  const twoPointDriftPct = useMemo(() => {
+    if (!first || !second) return null;
+    const span = second.session - first.session;
+    if (Math.abs(span) < 10) return null;
+    const scale = (second.media - first.media) / span;
+    return (scale - 1) * 100;
+  }, [first, second]);
 
   const seek = (time: number, recenter = false) => {
     const v = video.current;
@@ -131,7 +266,7 @@ export function Alignment({
     const v = video.current!;
     v.pause();
     setPlaying(false);
-    const anchor = { media: v.currentTime, session: finish ? lap.endTime : lap.startTime };
+    const anchor = { media: v.currentTime, session: anchorTarget.sessionTime };
     try {
       calibrate(v.duration, another && first ? first : anchor, another ? anchor : undefined);
       if (another) setSecond(anchor);
@@ -331,7 +466,7 @@ export function Alignment({
         <div className="min-w-0 space-y-3.5">
           <div className="truncate text-xs text-slate-400">{clip.name}</div>
           <p>
-            ① 拖动精密滑轨，把画面停在 <strong>L{lap.lapNumber}</strong> 过起终点线的瞬间。
+            ① 拖动精密滑轨，把画面停在 <strong>L{lap.lapNumber} · {anchorTarget.label}</strong> 的瞬间（建议选明显弯心，比直道起终点更好对准）。
           </p>
           <div className="duel-row">
             <select
@@ -346,19 +481,51 @@ export function Alignment({
               ))}
             </select>
             <select
-              aria-label="过线类型"
-              value={Number(finish)}
-              onChange={(e) => setFinish(!!+e.target.value)}
+              aria-label="对齐参照点"
+              value={anchorKind}
+              onChange={(e) => setAnchorKind(e.target.value)}
             >
-              <option value={0}>起点</option>
-              <option value={1}>终点</option>
+              <option value="start">起点（GPS 起终点线）</option>
+              <option value="end">终点</option>
+              {corners.map((c) => (
+                <option key={c.id} value={`corner:${c.id}`}>
+                  {c.name} · 弯心（推荐）
+                </option>
+              ))}
             </select>
             <span className="font-mono text-xs text-sky-300">
-              GPS {(finish ? lap.endTime : lap.startTime).toFixed(3)} s
+              GPS {anchorTarget.sessionTime.toFixed(3)} s
             </span>
           </div>
 
-          <p>② 点击「锁定当前帧」即可开始；长录像可再选后续过线添加第二点修正漂移。</p>
+          {previewMap && (
+            <div className="rounded bg-[#0a0a0c] px-2.5 py-2">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-neutral-400">
+                <span>当前对齐点在赛道上的精确位置</span>
+                <span className="text-amber-400">{anchorTarget.label}</span>
+              </div>
+              <svg viewBox={`0 0 ${previewMap.W} ${previewMap.H}`} className="h-[96px] w-full block">
+                <path
+                  d={previewMap.path}
+                  fill="none"
+                  stroke="#3f3f46"
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle
+                  cx={previewMap.ax}
+                  cy={previewMap.ay}
+                  r="6"
+                  fill="#f59e0b"
+                  stroke="#ffffff"
+                  strokeWidth="1.8"
+                />
+              </svg>
+            </div>
+          )}
+
+          <p>② 点击「锁定当前帧」即可开始；同一段连续运动相机录像通常只需单点校准（1.000×），无需添加第二点。</p>
           <div className="duel-row">
             <button onClick={() => mark(false)} disabled={!ready}>
               {first ? '重设首点' : '锁定当前帧'}
@@ -378,6 +545,13 @@ export function Alignment({
                   校准点 {i + 1} · 视频 {a.media.toFixed(3)} s ↔ GPS {a.session.toFixed(3)} s
                 </div>
               ),
+          )}
+          {twoPointDriftPct !== null && Math.abs(twoPointDriftPct) > 0.15 && (
+            <div className="rounded border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+              注意：两点推算时钟比例偏差 {twoPointDriftPct >= 0 ? '+' : ''}
+              {twoPointDriftPct.toFixed(2)}%（每圈约错位{' '}
+              {Math.round((twoPointDriftPct / 100) * lap.lapTime * 1000)} ms），大概率由两次手动选帧误差引起。建议点「取消第二点」保持 1.000× 精确比例。
+            </div>
           )}
           {error && (
             <div role="alert" className="text-rose-300">

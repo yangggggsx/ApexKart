@@ -2489,3 +2489,51 @@ footer {
   color: #a1a1aa;
   line-height: 1.45;
 }
+
+/* Video Sync Precision Nudge Bar */
+.sync-nudge-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #1b1b1f;
+}
+.sync-drift-warn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fde68a;
+  font-size: 12px;
+}
+.sync-nudge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sync-nudge-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.sync-nudge-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #a1a1aa;
+  margin-right: 4px;
+  font-family: var(--data);
+}
+.sync-nudge-group button {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-family: var(--data);
+  font-weight: 600;
+}

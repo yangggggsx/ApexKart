@@ -119,6 +119,16 @@ function SpeedPlot({
   );
 }
 
+type SyncTools = {
+  globalOffset: number;
+  scale: number;
+  targetTrim: number;
+  nudgeGlobal: (dt: number) => void;
+  nudgeTarget: (dt: number) => void;
+  resetTargetTrim: () => void;
+  lockUnityScale: (currentSessionTime: number) => void;
+};
+
 type Pair = { ref: VideoTiming; target: VideoTiming; live: boolean };
 function Player({
   session: g,
@@ -126,12 +136,14 @@ function Player({
   pair,
   span,
   title,
+  syncTools,
 }: {
   session: SessionAnalytics;
   files: Recordings;
   pair: Pair;
   span: Span;
   title: string;
+  syncTools?: SyncTools;
 }) {
   const { ref, target, live } = pair;
   const player = useDistancePlayer(ref, target, span, live);
@@ -145,6 +157,11 @@ function Player({
   const turn = selected ?? g.corners.find((t) => s >= t.entryS && s <= t.exitS);
   const step = (sign: number) => seek(ref.positionAt(ref.timeAt(s) + sign / files.fps));
   const loss = frame.delta - frameAt(g.alignedPoints, span.start).delta;
+  const frameStep = 1 / files.fps;
+  const refLapObj = g.laps.find((l) => l.lapNumber === g.referenceLapNumber);
+  const currentRefSessionTime = (refLapObj?.startTime ?? 0) + frame.ref.time;
+  const hasScaleDrift = !!syncTools && Math.abs(syncTools.scale - 1) > 0.001;
+  const driftMsPerLap = syncTools ? Math.round((syncTools.scale - 1) * (refLapObj?.lapTime ?? 48) * 1000) : 0;
   return (
     <div className="space-y-3">
       <div className="grid gap-3 md:grid-cols-2">
@@ -322,11 +339,82 @@ function Player({
             {player.error}
           </div>
         )}
+        {live && syncTools && (
+          <div className="sync-nudge-bar">
+            {hasScaleDrift && (
+              <div className="sync-drift-warn">
+                <span>
+                  检测到双点时钟比例偏差（{syncTools.scale.toFixed(4)}×，每圈约{' '}
+                  {driftMsPerLap >= 0 ? '+' : ''}
+                  {driftMsPerLap} ms），连续录像易导致圈间错位
+                </span>
+                <button
+                  type="button"
+                  className="race-primary"
+                  onClick={() => syncTools.lockUnityScale(currentRefSessionTime)}
+                >
+                  锁定 1.000× 消除漂移
+                </button>
+              </div>
+            )}
+            <div className="sync-nudge-row">
+              <div className="sync-nudge-group">
+                <span className="sync-nudge-label">画面与数据微调</span>
+                <button type="button" onClick={() => syncTools.nudgeGlobal(-0.5)}>
+                  -0.5s
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeGlobal(-0.1)}>
+                  -0.1s
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeGlobal(-frameStep)}>
+                  -1帧
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeGlobal(frameStep)}>
+                  +1帧
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeGlobal(0.1)}>
+                  +0.1s
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeGlobal(0.5)}>
+                  +0.5s
+                </button>
+              </div>
+              <div className="sync-nudge-group">
+                <span className="sync-nudge-label text-amber-400">
+                  右侧目标对齐（{signed(syncTools.targetTrim, 2)}s）
+                </span>
+                <button type="button" onClick={() => syncTools.nudgeTarget(-0.2)}>
+                  -0.2s
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeTarget(-0.05)}>
+                  -0.05s
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeTarget(-frameStep)}>
+                  -1帧
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeTarget(frameStep)}>
+                  +1帧
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeTarget(0.05)}>
+                  +0.05s
+                </button>
+                <button type="button" onClick={() => syncTools.nudgeTarget(0.2)}>
+                  +0.2s
+                </button>
+                {Math.abs(syncTools.targetTrim) > 0.001 && (
+                  <button type="button" onClick={syncTools.resetTargetTrim}>
+                    归零
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
         <p>
           {live
             ? player.playing
               ? '目标视频时钟偏差约 ' + Math.round(Math.abs(player.skew) * 1000) + ' ms。'
-              : '暂停时按距离定位两段录像。'
+              : '暂停时按距离定位两段录像；如两车或速度条略有错位，可直接点上方微调秒数实时对齐。'
             : '当前仅播放遥测。导入并校准录像后可看实拍对比。'}{' '}
           差值为目标减基准，踏板为 GPS 推断。步进按基准视频设定帧率估算。
         </p>
@@ -358,12 +446,20 @@ function Player({
   );
 }
 const virtual: Clock = { offset: 0, scale: 1, duration: Number.MAX_SAFE_INTEGER };
-function makePair(g: SessionAnalytics, ref: LapData, target: LapData, a?: Clock, b?: Clock): Pair {
+function makePair(
+  g: SessionAnalytics,
+  ref: LapData,
+  target: LapData,
+  a?: Clock,
+  b?: Clock,
+  targetTrim = 0,
+): Pair {
   const live = !!a && !!b;
+  const targetClock = live && b ? { ...b, offset: b.offset + targetTrim } : virtual;
   return {
     live,
     ref: videoTiming(g.alignedPoints, 'ref', ref, live ? a : virtual),
-    target: videoTiming(g.alignedPoints, 'target', target, live ? b : virtual),
+    target: videoTiming(g.alignedPoints, 'target', target, targetClock),
   };
 }
 
@@ -373,12 +469,53 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
   const target = laps.find((l) => l.lapNumber === g.targetLapNumber) ?? laps[0];
   const [editing, edit] = useState<Side>();
   const [range, choose] = useState<Region | undefined>(region);
+  const [targetTrim, setTargetTrim] = useState(0);
   const a = files.ref.clip,
     b = files.split ? files.target.clip : a;
   const pair = useMemo(
-    () => (ref && ref !== target ? makePair(g, ref, target, a?.clock, b?.clock) : null),
-    [g, ref, target, a, b],
+    () => (ref && ref !== target ? makePair(g, ref, target, a?.clock, b?.clock, targetTrim) : null),
+    [g, ref, target, a, b, targetTrim],
   );
+  const syncTools: SyncTools | undefined =
+    a?.clock && b?.clock
+      ? {
+          globalOffset: a.clock.offset,
+          scale: a.clock.scale,
+          targetTrim,
+          nudgeGlobal: (dt: number) => {
+            if (a.clock) {
+              files.ref.set({
+                ...a,
+                clock: { ...a.clock, offset: a.clock.offset + dt },
+                first: a.first ? { ...a.first, media: a.first.media + dt } : undefined,
+                second: a.second ? { ...a.second, media: a.second.media + dt } : undefined,
+              });
+            }
+            if (files.split && files.target.clip?.clock) {
+              const tc = files.target.clip;
+              files.target.set({
+                ...tc,
+                clock: { ...tc.clock!, offset: tc.clock!.offset + dt },
+                first: tc.first ? { ...tc.first, media: tc.first.media + dt } : undefined,
+                second: tc.second ? { ...tc.second, media: tc.second.media + dt } : undefined,
+              });
+            }
+          },
+          nudgeTarget: (dt: number) => setTargetTrim((v) => +(v + dt).toFixed(4)),
+          resetTargetTrim: () => setTargetTrim(0),
+          lockUnityScale: (currentSessionTime: number) => {
+            if (!a.clock) return;
+            const currentMedia = a.clock.offset + currentSessionTime * a.clock.scale;
+            const fixedOffset = currentMedia - currentSessionTime;
+            files.ref.set({
+              ...a,
+              second: undefined,
+              first: { session: currentSessionTime, media: currentMedia },
+              clock: { ...a.clock, scale: 1, offset: fixedOffset },
+            });
+          },
+        }
+      : undefined;
   const lapEnd = g.alignedPoints.at(-1)!.s;
   const current = range ?? { start: 0, end: lapEnd, name: '全圈' };
   const span = pair && overlap(current, pair.ref, pair.target);
@@ -483,6 +620,8 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
           files={files}
           side={editing}
           laps={laps}
+          corners={g.corners}
+          alignedPoints={g.alignedPoints}
           selected={editing === 'ref' ? g.referenceLapNumber : g.targetLapNumber}
           close={() => edit(undefined)}
         />
@@ -537,8 +676,8 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
                     g.targetLapNumber,
                     a?.url,
                     b?.url,
-                    span.start,
-                    span.end,
+                    current.start,
+                    current.end,
                     pair.live,
                   ].join('|')}
                   session={g}
@@ -546,6 +685,7 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
                   pair={pair}
                   span={span}
                   title={current.name}
+                  syncTools={syncTools}
                 />
               </>
             )}
