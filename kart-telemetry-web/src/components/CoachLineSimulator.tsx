@@ -18,6 +18,7 @@ type SamplePoint = {
   brake: number;
   longG: number;
   latG: number;
+  lateralOffsetM: number;
   state: AlignedPoint['targetState'];
   t: number;
 };
@@ -45,6 +46,7 @@ function interpolateByTime(series: SamplePoint[], t: number): SamplePoint {
     brake: a.brake + (b.brake - a.brake) * u,
     longG: a.longG + (b.longG - a.longG) * u,
     latG: a.latG + (b.latG - a.latG) * u,
+    lateralOffsetM: a.lateralOffsetM + (b.lateralOffsetM - a.lateralOffsetM) * u,
     state: u < 0.5 ? a.state : b.state,
     t,
   };
@@ -70,12 +72,12 @@ function buildCornerSimData(session: SessionAnalytics, corner: CornerSegment, mo
     brake: p.targetBrake,
     longG: p.targetLongG,
     latG: p.targetLatG,
+    lateralOffsetM: p.lateralOffsetM,
     state: p.targetState,
     t: Math.max(0, p.targetTime - t0Target),
   }));
 
   const ghostSeries: SamplePoint[] = slice.map((p) => {
-    // Slightly smooth ideal apex line inward when using physics ideal mode
     const speed = mode === 'ideal' ? p.idealSpeedKmh : p.refSpeedKmh;
     const rawT = (mode === 'ideal' ? p.idealTime : p.refTime) - t0Ghost;
     return {
@@ -87,6 +89,7 @@ function buildCornerSimData(session: SessionAnalytics, corner: CornerSegment, mo
       brake: p.refBrake,
       longG: p.refLongG,
       latG: p.refLatG,
+      lateralOffsetM: 0,
       state: p.refState,
       t: Math.max(0, rawT),
     };
@@ -102,12 +105,21 @@ function buildCornerSimData(session: SessionAnalytics, corner: CornerSegment, mo
   const ghostDur = ghostSeries[ghostSeries.length - 1].t;
   const duration = Math.max(targetDur, ghostDur, 0.5);
 
-  // Detect braking markers and apex points
-  const targetBrakePt = targetSeries.find((p) => p.s <= corner.apexS && p.longG < -0.18) ?? null;
-  const ghostBrakePt = ghostSeries.find((p) => p.s <= corner.apexS && p.longG < -0.18) ?? null;
+  // Locate apex point and peak geometric line-separation point inside the corner
   const apexPt = ghostSeries.reduce((best, p) =>
     Math.abs(p.s - corner.apexS) < Math.abs(best.s - corner.apexS) ? p : best,
   );
+  let maxSepIdx = -1;
+  let maxSepM = 0;
+  for (let i = 0; i < targetSeries.length; i++) {
+    const p = targetSeries[i];
+    if (p.s < corner.entryS - 4 || p.s > corner.exitS + 4) continue;
+    const sep = Math.hypot(p.x - ghostSeries[i].x, p.y - ghostSeries[i].y);
+    if (sep > maxSepM) {
+      maxSepM = sep;
+      maxSepIdx = i;
+    }
+  }
 
   // Compute bounding box
   let minX = Infinity;
@@ -128,9 +140,9 @@ function buildCornerSimData(session: SessionAnalytics, corner: CornerSegment, mo
     duration,
     targetDur,
     ghostDur,
-    targetBrakePt,
-    ghostBrakePt,
     apexPt,
+    maxSepIdx,
+    maxSepM,
     bounds: { minX, maxX, minY, maxY },
   };
 }
@@ -216,20 +228,20 @@ function renderSimulatorFrame(
   ctx.stroke();
   ctx.restore();
 
-  // Coasting waste zones along target trace (violet highlight)
-  ctx.lineWidth = 6 * scaleUi;
-  for (let i = 1; i < sim.targetSeries.length; i++) {
-    const a = sim.targetSeries[i - 1];
-    const b = sim.targetSeries[i];
-    if (b.state !== 'coasting') continue;
-    const pa = toScreen(a.x, a.y);
-    const pb = toScreen(b.x, b.y);
-    ctx.beginPath();
-    ctx.moveTo(pa.sx, pa.sy);
-    ctx.lineTo(pb.sx, pb.sy);
-    ctx.strokeStyle = 'rgba(168, 85, 247, 0.55)';
-    ctx.stroke();
+  // Shade the geometric ribbon between the two racing lines so path differences jump out
+  ctx.beginPath();
+  sim.ghostSeries.forEach((p, i) => {
+    const pt = toScreen(p.x, p.y);
+    if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+    else ctx.lineTo(pt.sx, pt.sy);
+  });
+  for (let i = sim.targetSeries.length - 1; i >= 0; i--) {
+    const pt = toScreen(sim.targetSeries[i].x, sim.targetSeries[i].y);
+    ctx.lineTo(pt.sx, pt.sy);
   }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+  ctx.fill();
 
   // Ghost ideal/benchmark line (emerald green)
   ctx.beginPath();
@@ -238,8 +250,8 @@ function renderSimulatorFrame(
     if (i === 0) ctx.moveTo(pt.sx, pt.sy);
     else ctx.lineTo(pt.sx, pt.sy);
   });
-  ctx.strokeStyle = 'rgba(52, 211, 153, 0.72)';
-  ctx.lineWidth = 3 * scaleUi;
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.88)';
+  ctx.lineWidth = 3.2 * scaleUi;
   ctx.stroke();
 
   // Target actual line (amber)
@@ -249,8 +261,8 @@ function renderSimulatorFrame(
     if (i === 0) ctx.moveTo(pt.sx, pt.sy);
     else ctx.lineTo(pt.sx, pt.sy);
   });
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
-  ctx.lineWidth = 2.6 * scaleUi;
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.88)';
+  ctx.lineWidth = 2.8 * scaleUi;
   ctx.stroke();
 
   // Apex marker
@@ -262,22 +274,30 @@ function renderSimulatorFrame(
   ctx.font = `600 ${Math.round(11 * scaleUi)}px "Plus Jakarta Sans", system-ui, sans-serif`;
   ctx.fillStyle = '#7dd3fc';
   ctx.textAlign = 'center';
-  ctx.fillText('APEX', ap.sx, ap.sy - 11 * scaleUi);
+  ctx.fillText('弯心 APEX', ap.sx, ap.sy - 12 * scaleUi);
 
-  // Braking point callouts
-  const drawFlag = (pt: SamplePoint | null, label: string, color: string, dy: number) => {
-    if (!pt) return;
-    const p = toScreen(pt.x, pt.y);
+  // Highlight largest geometric racing-line separation inside the corner
+  if (sim.maxSepIdx >= 0 && sim.maxSepM >= 0.35) {
+    const pT = toScreen(sim.targetSeries[sim.maxSepIdx].x, sim.targetSeries[sim.maxSepIdx].y);
+    const pG = toScreen(sim.ghostSeries[sim.maxSepIdx].x, sim.ghostSeries[sim.maxSepIdx].y);
+    ctx.save();
+    ctx.setLineDash([4 * scaleUi, 3 * scaleUi]);
     ctx.beginPath();
-    ctx.arc(p.sx, p.sy, 4 * scaleUi, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
+    ctx.moveTo(pG.sx, pG.sy);
+    ctx.lineTo(pT.sx, pT.sy);
+    ctx.strokeStyle = '#fb7185';
+    ctx.lineWidth = 2 * scaleUi;
+    ctx.stroke();
+    ctx.restore();
+    const midX = (pG.sx + pT.sx) * 0.5;
+    const midY = (pG.sy + pT.sy) * 0.5;
+    const off = sim.targetSeries[sim.maxSepIdx].lateralOffsetM;
+    const dir = off >= 0 ? '偏左' : '偏右';
     ctx.font = `600 ${Math.round(10.5 * scaleUi)}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.fillStyle = '#fda4af';
     ctx.textAlign = 'center';
-    ctx.fillText(label, p.sx, p.sy + dy * scaleUi);
-  };
-  drawFlag(sim.ghostBrakePt, '建议制动点', '#34d399', -12);
-  drawFlag(sim.targetBrakePt, '实际制动点', '#fb7185', 18);
+    ctx.fillText(`走线最大差 ${dir} ${sim.maxSepM.toFixed(1)}m`, midX, midY + 16 * scaleUi);
+  }
 
   // Interpolate both karts at current elapsed simulation time
   const curTarget = interpolateByTime(sim.targetSeries, timeSec);
@@ -351,7 +371,7 @@ function renderSimulatorFrame(
   ctx.fillStyle = '#e2e8f0';
   ctx.font = `600 ${Math.round(13 * scaleUi)}px "Plus Jakarta Sans", system-ui, sans-serif`;
   ctx.fillText(
-    `${corner.name}  ·  ${mode === 'ideal' ? '对比物理模拟极限' : '对比本场标杆圈'}`,
+    `${corner.name}  ·  ${mode === 'ideal' ? '推荐节奏对比' : '标杆走线对比'}`,
     210 * scaleUi,
     25 * scaleUi,
   );
@@ -396,26 +416,31 @@ function renderSimulatorFrame(
   ctx.font = `500 ${Math.round(11 * scaleUi)}px "Plus Jakarta Sans", sans-serif`;
   ctx.fillText('你的速度 (km/h)', 175 * scaleUi, hudY + 72 * scaleUi);
 
-  // Middle: Live distance gap & finish delta
+  // Middle: Live racing-line offset & gap
   const totalGain = Math.max(0, sim.targetDur - sim.ghostDur);
+  const absLat = Math.abs(curTarget.lateralOffsetM);
+  const lineCue =
+    absLat < 0.25
+      ? '走线基本贴合'
+      : `当前走线${curTarget.lateralOffsetM >= 0 ? '偏左' : '偏右'} ${absLat.toFixed(1)} m`;
   ctx.fillStyle = distLead > 0.3 ? '#fb7185' : '#34d399';
-  ctx.font = `700 ${Math.round(22 * scaleUi)}px "JetBrains Mono", monospace`;
+  ctx.font = `700 ${Math.round(20 * scaleUi)}px "JetBrains Mono", monospace`;
   ctx.fillText(
-    distLead >= 0 ? `落后 ${distLead.toFixed(1)} m` : `领先 ${Math.abs(distLead).toFixed(1)} m`,
-    340 * scaleUi,
+    `${lineCue} · ${distLead >= 0 ? `慢 ${distLead.toFixed(1)}m` : `快 ${Math.abs(distLead).toFixed(1)}m`}`,
+    330 * scaleUi,
     hudY + 38 * scaleUi,
   );
   ctx.fillStyle = '#cbd5e1';
   ctx.font = `500 ${Math.round(11.5 * scaleUi)}px "Plus Jakarta Sans", sans-serif`;
   ctx.fillText(
-    `本弯预计可追 -${totalGain.toFixed(2)}s · ${
-      curTarget.state === 'coasting'
-        ? '当前正在滑行，建议衔接油门或延后刹车'
-        : curTarget.state === 'braking'
-          ? '重刹减速区间'
-          : '全速出弯加速'
+    `本弯可追 -${totalGain.toFixed(2)}s · ${
+      absLat >= 0.6
+        ? '注意对照绿色路线调整入弯站位与弯心贴合度'
+        : curTarget.state === 'coasting'
+          ? '弯中尽量保持油门衔接，减少滑行'
+          : '出弯顺势放宽，尽早摆正车身全油加速'
     }`,
-    340 * scaleUi,
+    330 * scaleUi,
     hudY + 70 * scaleUi,
   );
 
@@ -563,23 +588,23 @@ export function CoachLineSimulator({ session, corner }: Props) {
               aria-pressed={mode === 'ideal'}
               onClick={() => setMode('ideal')}
             >
-              对比物理模拟极限
+              推荐走线节奏
             </button>
             <button
               aria-pressed={mode === 'ref'}
               onClick={() => setMode('ref')}
             >
-              对比本场标杆
+              本场最快圈走线
             </button>
           </div>
           <button
             className="race-primary"
             disabled={exporting}
             onClick={exportMp4}
-            title="本地生成 720p H.264 走线模拟视频"
+            title="本地生成 720p H.264 走线演示视频"
           >
             <Download size={14} />
-            {exporting ? '生成中…' : '导出模拟视频 MP4'}
+            {exporting ? '生成中…' : '导出走线视频'}
           </button>
         </div>
       </div>
@@ -635,9 +660,9 @@ export function CoachLineSimulator({ session, corner }: Props) {
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
         <div className="flex flex-wrap items-center gap-4">
-          <span className="text-emerald-300">● {mode === 'ideal' ? 'AI 物理模拟车' : '本场标杆车'}</span>
-          <span className="text-amber-300">● 你的当前分析圈</span>
-          <span className="text-purple-300">━ 滑行浪费段</span>
+          <span className="text-emerald-300">━ {mode === 'ideal' ? '推荐走线' : '最快圈走线'}</span>
+          <span className="text-amber-300">━ 你的实际走线</span>
+          <span className="text-sky-300">▒ 两条路线几何偏差带</span>
         </div>
         {exportMsg && <span className="text-sky-300">{exportMsg}</span>}
       </div>

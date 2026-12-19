@@ -52,21 +52,28 @@ function save(text: string, name: string) {
 function cornerDiagnosticSummary(corner: CornerSegment) {
   const vminGap = corner.idealMinSpeedKmh - corner.targetMinSpeedKmh;
   const exitGap = corner.idealExitSpeedKmh - corner.targetExitSpeedKmh;
+  const absOff = Math.abs(corner.apexLineOffsetM);
+  const offDir = corner.apexLineOffsetM >= 0 ? '偏左' : '偏右';
+  const earlyPinch = corner.lineAsymmetryRatio >= 1.25;
   const coast = corner.targetCoastingSeconds;
-  const issues: string[] = [];
-  if (coast >= 0.25) issues.push(`弯内滑行 ${coast.toFixed(2)}s`);
-  if (vminGap >= 2.0) issues.push(`弯心最低速比模拟慢 ${vminGap.toFixed(1)} km/h`);
-  if (exitGap >= 2.0) issues.push(`出弯速度慢 ${exitGap.toFixed(1)} km/h`);
-  if (corner.gripUtilizationPct < 82) issues.push(`横向抓地仅用到 ${corner.gripUtilizationPct}%`);
-  if (!issues.length) issues.push('整体节奏接近极限，可重点微调走线与稳定性');
 
-  let action = '保持顺滑转向，减少弯中修正，尝试更早全油出弯。';
-  if (coast >= 0.3) {
-    action = `延后约 ${Math.min(6, Math.max(2, Math.round(coast * 8)))} 米刹车，把滑行时间压缩到 0.15s 以内，松刹后立刻给油。`;
-  } else if (vminGap >= 3.0 && corner.gripUtilizationPct < 85) {
-    action = `敢于多带 ${Math.min(4, Math.round(vminGap * 0.6))} km/h 进弯心，横向抓地仍有 ${100 - corner.gripUtilizationPct}% 余量。`;
-  } else if (exitGap >= 2.5) {
-    action = '略微晚切弯心（Late Apex），让车身更早摆正，把油门全开点提前。';
+  const issues: string[] = [];
+  if (absOff >= 0.4) issues.push(`弯心路线相对标杆${offDir}约 ${absOff.toFixed(1)} m`);
+  if (earlyPinch) issues.push('入弯切入偏早，弯后段被迫收紧路线');
+  if (vminGap >= 2.0) issues.push(`弯心最低速低 ${vminGap.toFixed(1)} km/h`);
+  if (exitGap >= 2.0) issues.push(`出弯速度低 ${exitGap.toFixed(1)} km/h`);
+  if (coast >= 0.28) issues.push(`弯中空油滑行 ${coast.toFixed(2)}s`);
+  if (!issues.length) issues.push('走线与过弯节奏已很接近标杆');
+
+  let action = '顺着绿色走线保持更流畅的圆弧轨迹，出弯尽早摆正车身。';
+  if (earlyPinch) {
+    action = '尝试略微晚一点切入弯心（晚 Apex），把弯后段路线打开，让出弯更顺畅地给油。';
+  } else if (absOff >= 0.45) {
+    action = `入弯前先用足外侧宽度，弯心向${corner.apexLineOffsetM >= 0 ? '右侧' : '左侧'}多贴近约 ${absOff.toFixed(1)} m，把整段弯弧拉圆。`;
+  } else if (exitGap >= 2.2) {
+    action = '弯心不要强抢速度，优先把车头对准出弯直道，顺势放宽到外侧路肩全油加速。';
+  } else if (vminGap >= 2.5) {
+    action = '保持路线连贯、减少弯中二次打方向，尝试多带一点弯心速度通过。';
   }
   return { issues, action };
 }
@@ -206,20 +213,17 @@ export function PersonalCoach({
             <CoachLineSimulator session={session} corner={activeCorner} />
           </div>
 
-          {/* 3 Clear, Actionable Coaching Cards */}
+          {/* 3 Clear, Actionable Coaching Cards focused on Racing Line & Rhythm */}
           {diag && (
-            <section className="coach-steps" aria-label="本弯核心提速建议">
+            <section className="coach-steps" aria-label="本弯核心走线建议">
               <div>
                 <small className="flex items-center gap-1.5">
                   <Target size={13} />
-                  01 · 丢在哪
+                  01 · 重点弯道
                 </small>
-                <h3>
-                  {activeCorner.name}
-                  {c ? ` · ${c.concern}` : ''}
-                </h3>
+                <h3>{activeCorner.name}</h3>
                 <p>
-                  对比模拟极限可追{' '}
+                  本弯可追空间{' '}
                   <strong className="font-mono text-emerald-300">
                     -{activeCorner.physicsPotentialSec.toFixed(2)}s
                   </strong>
@@ -242,7 +246,7 @@ export function PersonalCoach({
               <div>
                 <small className="flex items-center gap-1.5">
                   <Gauge size={13} />
-                  02 · 关键差距
+                  02 · 走线与节奏差异
                 </small>
                 <h3>{diag.issues[0]}</h3>
                 <p>{diag.issues.join('；')}。</p>
@@ -250,10 +254,10 @@ export function PersonalCoach({
               <div>
                 <small className="flex items-center gap-1.5">
                   <Flame size={13} />
-                  03 · 下一节怎么做
+                  03 · 下节怎么开
                 </small>
-                <h3>重点执行动作</h3>
-                <p>{c && c.eligible ? c.advice : diag.action}</p>
+                <h3>路线调整重点</h3>
+                <p>{diag.action}</p>
               </div>
             </section>
           )}
