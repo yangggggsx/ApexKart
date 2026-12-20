@@ -167,6 +167,7 @@ function Player({
   const player = useDistancePlayer(ref, target, span, live);
   const { s, seek } = player;
   const [exportOpen, setExportOpen] = useState(false);
+  const [nudgeTargetMode, setNudgeTargetMode] = useState<'target' | 'global'>('target');
   const frame = frameAt(g.alignedPoints, s);
   const maps = useMemo(
     () => ({ ref: route(g.alignedPoints, 'ref'), target: route(g.alignedPoints, 'target') }),
@@ -398,7 +399,7 @@ function Player({
           </div>
         )}
 
-        {/* Bottom Utility Row: Fine Alignment (left) + Video Import / Calibration / Clear / Export (bottom-right) */}
+        {/* Bottom Utility Row: Sleek Single-Group Alignment Stepper (left) + Video Tools (bottom-right) */}
         <div className="duel-utility-row">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             {live && syncTools ? (
@@ -413,54 +414,78 @@ function Player({
                     锁定 1.000× 消漂移
                   </button>
                 )}
-                <div className="sync-nudge-group" title="同时平移左右两段录像与遥测时钟的整体偏移">
-                  <span className="sync-nudge-label">整体微调</span>
-                  <button type="button" onClick={() => syncTools.nudgeGlobal(-0.5)}>
-                    -0.5s
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeGlobal(-0.1)}>
-                    -0.1s
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeGlobal(-frameStep)}>
-                    -1帧
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeGlobal(frameStep)}>
-                    +1帧
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeGlobal(0.1)}>
-                    +0.1s
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeGlobal(0.5)}>
-                    +0.5s
-                  </button>
-                </div>
-                <div
-                  className="sync-nudge-group"
-                  title="左侧基准视频不动，仅单独微调右侧目标视频画面以精确对齐"
-                >
-                  <span className="sync-nudge-label text-amber-400">
-                    仅右侧({signed(syncTools.targetTrim, 2)}s)
-                  </span>
-                  <button type="button" onClick={() => syncTools.nudgeTarget(-0.2)}>
-                    -0.2s
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeTarget(-0.05)}>
-                    -0.05s
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeTarget(-frameStep)}>
-                    -1帧
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeTarget(frameStep)}>
-                    +1帧
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeTarget(0.05)}>
-                    +0.05s
-                  </button>
-                  <button type="button" onClick={() => syncTools.nudgeTarget(0.2)}>
-                    +0.2s
-                  </button>
-                  {Math.abs(syncTools.targetTrim) > 0.001 && (
-                    <button type="button" onClick={syncTools.resetTargetTrim}>
+                <div className="sync-compact-bar">
+                  <div className="sync-mode-switch" role="group" aria-label="对齐微调对象">
+                    <button
+                      type="button"
+                      aria-pressed={nudgeTargetMode === 'target'}
+                      onClick={() => setNudgeTargetMode('target')}
+                      title="左侧基准视频不动，仅单独微调右侧目标视频画面"
+                    >
+                      仅右侧
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={nudgeTargetMode === 'global'}
+                      onClick={() => setNudgeTargetMode('global')}
+                      title="同时平移左右两侧视频与遥测数据的整体偏移"
+                    >
+                      整体
+                    </button>
+                  </div>
+                  <div className="sync-stepper" role="group" aria-label="时间微调步进">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        nudgeTargetMode === 'target'
+                          ? syncTools.nudgeTarget(-0.1)
+                          : syncTools.nudgeGlobal(-0.1)
+                      }
+                    >
+                      −0.1s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        nudgeTargetMode === 'target'
+                          ? syncTools.nudgeTarget(-frameStep)
+                          : syncTools.nudgeGlobal(-frameStep)
+                      }
+                    >
+                      −1帧
+                    </button>
+                    <span className="sync-stepper-val">
+                      {nudgeTargetMode === 'target'
+                        ? `${signed(syncTools.targetTrim, 2)}s`
+                        : '整体'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        nudgeTargetMode === 'target'
+                          ? syncTools.nudgeTarget(frameStep)
+                          : syncTools.nudgeGlobal(frameStep)
+                      }
+                    >
+                      +1帧
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        nudgeTargetMode === 'target'
+                          ? syncTools.nudgeTarget(0.1)
+                          : syncTools.nudgeGlobal(0.1)
+                      }
+                    >
+                      +0.1s
+                    </button>
+                  </div>
+                  {nudgeTargetMode === 'target' && Math.abs(syncTools.targetTrim) > 0.001 && (
+                    <button
+                      type="button"
+                      className="sync-reset-link"
+                      onClick={syncTools.resetTargetTrim}
+                    >
                       归零
                     </button>
                   )}

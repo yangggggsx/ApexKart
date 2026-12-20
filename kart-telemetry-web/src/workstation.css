@@ -2100,6 +2100,81 @@ footer {
   padding: 0 7px !important;
   font-size: 11px !important;
 }
+.sync-compact-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sync-mode-switch {
+  display: inline-flex;
+  background: #09090b;
+  border: 1px solid #232329;
+  border-radius: 2px;
+  padding: 1px;
+  gap: 1px;
+}
+.sync-mode-switch button {
+  height: 22px !important;
+  padding: 0 8px !important;
+  border: none !important;
+  background: transparent !important;
+  color: #71717a !important;
+  font-size: 11px !important;
+  font-weight: 600;
+  border-radius: 1px !important;
+}
+.sync-mode-switch button[aria-pressed='true'] {
+  background: #23232a !important;
+  color: #fbbf24 !important;
+}
+.sync-stepper {
+  display: inline-flex;
+  align-items: center;
+  background: #121216;
+  border: 1px solid #232329;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.sync-stepper button {
+  height: 22px !important;
+  padding: 0 8px !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #d4d4d8 !important;
+  font-family: var(--data);
+  font-size: 11px !important;
+  font-weight: 600;
+}
+.sync-stepper button:hover {
+  background: #1f1f26 !important;
+  color: #ffffff !important;
+}
+.sync-stepper-val {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: 22px;
+  padding: 0 6px;
+  border-left: 1px solid #202026;
+  border-right: 1px solid #202026;
+  background: #0c0c0f;
+  color: #fbbf24;
+  font-family: var(--data);
+  font-size: 11px;
+  font-weight: 700;
+}
+.sync-reset-link {
+  border: none !important;
+  background: transparent !important;
+  color: #a1a1aa !important;
+  padding: 0 4px !important;
+  font-size: 11px !important;
+}
+.sync-reset-link:hover {
+  color: #fbbf24 !important;
+}
 .duel-progress-rail {
   position: relative;
   height: 4px;
