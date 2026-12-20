@@ -53,6 +53,26 @@ function percentile(sorted: number[], p: number): number {
   return sorted[idx];
 }
 
+/**
+ * Edge-preserving rolling median filter: rejects 0.1-0.2s GPS Doppler ripples
+ * without smearing sharp braking onset or full-throttle corner-exit snaps.
+ */
+function medianFilter(arr: number[], halfWin: number): number[] {
+  const n = arr.length;
+  if (n === 0 || halfWin <= 0) return arr.slice();
+  const out = new Array<number>(n);
+  const buf: number[] = [];
+  for (let i = 0; i < n; i++) {
+    buf.length = 0;
+    const lo = Math.max(0, i - halfWin);
+    const hi = Math.min(n - 1, i + halfWin);
+    for (let j = lo; j <= hi; j++) buf.push(arr[j]);
+    buf.sort((a, b) => a - b);
+    out[i] = buf[buf.length >> 1];
+  }
+  return out;
+}
+
 export interface PhysicsResult {
   originLat: number;
   originLon: number;
@@ -200,48 +220,96 @@ export function processSessionPhysics(
     return 0.2;
   };
 
-  // Infer Throttle / Brake / Coasting / Scrub for each sample
-  const samples: ProcessedSample[] = new Array(n);
+  // Infer Throttle / Brake / Coasting / Scrub using scrub-compensated longitudinal force balance:
+  //   ax_measured = a_engine(v)*u_throttle - a_coast0(v) - a_scrub(latG) - a_brake
+  // This ensures high-G turning friction bleed (solid rear axle / tire slip drag) is NOT
+  // misclassified as lifting off the throttle or touching the brakes.
+  const absLatSorted = latG.map((g) => Math.abs(g)).sort((a, b) => a - b);
+  const latRef = Math.max(0.85, percentile(absLatSorted, 0.98));
+
+  const dts: number[] = [];
+  for (let i = 1; i < n; i++) {
+    const dt = times[i] - times[i - 1];
+    if (dt > 0.005 && dt < 0.5) dts.push(dt);
+  }
+  dts.sort((a, b) => a - b);
+  const dtMed = dts.length > 0 ? percentile(dts, 0.5) : 0.1;
+  const sampleRateHz = Math.max(5, Math.min(50, 1 / Math.max(0.01, dtMed)));
+
+  const rawThrottle = new Array<number>(n).fill(0);
+  const rawBrake = new Array<number>(n).fill(0);
+
   for (let i = 0; i < n; i++) {
     const vKmh = speedKmh[i];
     const ax = longG[i];
     const ay = Math.abs(latG[i]);
     const maxAccelAtV = lookupMaxAccelAtSpeed(vKmh);
 
+    if (vKmh < 10) continue;
+
+    // Straight-line coasting drag (rolling + aero + off-throttle engine drag, positive magnitude in g)
+    const vRatio = Math.min(1.1, vKmh / maxSessionSpeed);
+    const aCoast0 = 0.032 + 0.052 * vRatio * vRatio;
+    // Cornering induced drag (tire slip-angle + solid-rear-axle differential scrub, positive magnitude in g)
+    const uLat = Math.min(1.3, ay / latRef);
+    const aScrub = 0.145 * Math.pow(uLat, 2.2);
+    // Expected net longG when coasting (0% throttle, 0% brake) while cornering at ay
+    const aCoastTotal = -aCoast0 - aScrub;
+
+    if (ax < aCoastTotal - 0.085) {
+      // Active braking strictly beyond natural aero + cornering friction drag
+      const brakeG = aCoastTotal - ax;
+      const effMaxBrake = Math.max(0.35, maxBrakeG - aCoast0);
+      rawBrake[i] = Math.min(100, Math.max(0, Math.round((brakeG / effMaxBrake) * 100)));
+      rawThrottle[i] = 0;
+    } else {
+      // Scrub-compensated throttle demand: denominator (maxAccelAtV + aCoast0) prevents GPS noise amplification at top speed
+      let u = (ax - aCoastTotal) / Math.max(0.08, maxAccelAtV + aCoast0);
+      if (vKmh >= maxSessionSpeed * 0.9 && ax > aCoastTotal + 0.02) {
+        u = Math.max(u, 0.95);
+      }
+      // Realistic kart pedal shaping: lock flat-out plateau (>=72% demand -> 100%) & clean lift deadzone (<=14% -> 0%)
+      if (u >= 0.72) {
+        rawThrottle[i] = 100;
+      } else if (u <= 0.14) {
+        rawThrottle[i] = 0;
+      } else {
+        rawThrottle[i] = Math.round(((u - 0.14) / (0.72 - 0.14)) * 100);
+      }
+      rawBrake[i] = 0;
+    }
+  }
+
+  // Edge-preserving temporal median filter (~0.35s span) removes isolated GPS ripple jitter while keeping crisp pedal transitions
+  const medHalfWin = Math.max(1, Math.min(3, Math.round(0.18 * sampleRateHz)));
+  const cleanThrottle = medianFilter(rawThrottle, medHalfWin);
+  const cleanBrake = medianFilter(rawBrake, medHalfWin);
+
+  const samples: ProcessedSample[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const vKmh = speedKmh[i];
+    const ax = longG[i];
+    const ay = Math.abs(latG[i]);
+
     let inferredThrottle = 0;
     let inferredBrake = 0;
     let driverState: DriverState = 'cruise';
 
-    // Aero/engine drag estimate increases slightly at high speed
-    const dragOffset = -0.025 - 0.045 * Math.pow(vKmh / maxSessionSpeed, 2);
-
-    if (vKmh < 8) {
+    if (vKmh < 10) {
       driverState = 'cruise';
-    } else if (ax < -0.18 || (ax < dragOffset - 0.13 && ay < 0.7)) {
-      // Active braking
-      inferredBrake = Math.min(100, Math.round((Math.abs(ax) / maxBrakeG) * 100));
+    } else if (cleanBrake[i] >= 8) {
+      inferredBrake = cleanBrake[i];
+      inferredThrottle = 0;
       driverState = 'braking';
-    } else if (ay >= 0.62 && ax >= -0.035 && ax <= 0.045) {
-      // Steady cornering alone cannot reveal tyre scrub or pedal position.
-      driverState = 'cruise';
-    } else if (ax >= dragOffset - 0.13 && ax < -0.035 && ay >= 0.62) {
-      // High lateral load with mild speed bleed. The cause is unknown.
-      driverState = 'scrub';
-      inferredThrottle = Math.max(0, Math.round(((ax - dragOffset) / maxAccelAtV) * 45));
-    } else if (ax > 0.045) {
-      // Active acceleration
-      const ratio = ax / maxAccelAtV;
-      inferredThrottle = Math.min(100, Math.max(15, Math.round(ratio * 100)));
-      driverState = 'throttle';
-    } else if (vKmh >= maxSessionSpeed * 0.91 && ax > dragOffset - 0.04) {
-      // Top-speed flat-out on straight (4-stroke rev limiter / aero equilibrium)
-      inferredThrottle = 95;
-      driverState = 'throttle';
+    } else if (cleanThrottle[i] >= 25) {
+      inferredThrottle = cleanThrottle[i];
+      inferredBrake = 0;
+      // Foot is on throttle, but high lateral cornering friction is actively scrubbing speed
+      driverState = ay >= 0.72 && ax < -0.045 ? 'scrub' : 'throttle';
     } else {
-      // Neither accelerating nor actively braking below top speed -> Coasting dead zone!
-      driverState = 'coasting';
       inferredThrottle = 0;
       inferredBrake = 0;
+      driverState = 'coasting';
     }
 
     samples[i] = {

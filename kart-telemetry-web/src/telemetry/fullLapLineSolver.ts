@@ -687,12 +687,18 @@ export function solveFullLapOptimalLineCore(params: {
         100,
       ),
     );
-    const braking = longG < -0.08;
-    const throttle = braking ? 0 : clamp(longG > 0.03 ? 100 : 65, 0, 100);
+    const scrubG = model.cornerScrubCoeff * Math.pow(latUsageRatio, 3);
+    const netDriveG = longG + scrubG;
+    const braking = netDriveG < -0.09;
+    const throttle = braking ? 0 : 100;
     const brake = braking
-      ? clamp((-longG / Math.max(0.35, model.pureBrakeLimitG)) * 100, 8, 100)
+      ? clamp((-netDriveG / Math.max(0.35, model.pureBrakeLimitG)) * 100, 8, 100)
       : 0;
-    const state: DriverState = braking ? 'braking' : longG > 0.03 ? 'throttle' : 'coasting';
+    const state: DriverState = braking
+      ? 'braking'
+      : longG < -0.04 && latUsageRatio >= 0.65
+        ? 'scrub'
+        : 'throttle';
 
     points.push({
       s: chosenCoords[i].s,

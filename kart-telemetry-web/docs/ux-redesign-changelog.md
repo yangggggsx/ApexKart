@@ -65,7 +65,8 @@
 | `v52-cloudflare-workers-config` | `846fe8c` | 新增 Cloudflare Workers Static Assets 配置文件 `kart-telemetry-web/wrangler.jsonc`（指向 `./dist` + `single-page-application` 路由与可观测性），支持 Cloudflare Git 自动构建并一键执行 `npx wrangler deploy` |
 | `v53-track-template-json-import-export` | `f73f41f` | **第四十三轮赛道模板 JSON 导出/导入（跨设备与同学共享标准起终点与弯道）**：在 `trackModel.ts` 新增 `serializeTrackBundle` / `parseTrackBundle` / `upsertTrack`，并在「个人中心 → 起终点 / 分段校准」新增 **「导出 JSON」** 与 **「导入 JSON」** 按钮，一键打包/还原起终点线、弯道分段与卫星底图偏移，同学导入后上传同赛道 VBO 自动对齐同一圈号与弯道 |
 | `v54-driver-library-delete-track-json-btn` | `9ffcb91` | **第四十四轮个人中心补齐「删除赛道」「车手档案库」并修复导入 JSON 按钮框样式**：① 在 `storage.ts` 新增原子级 `removeCourse` 并在个人中心「重命名赛道」旁加入带二次确认的「删除赛道」按钮；② 新建 `driverProfile.ts` 车手档案库（支持新建/编辑/切换/删除多位车手，含姓名、车号、车型组别、体重、常跑主场与备注）；③ 将 `TrackEditor.tsx` 的「导入 JSON」改为原生 `<button>` 触发文件选择，与「导出 JSON」像素级对齐，并加固 `.race label.clip-import` 防叠行 |
-| `v55-auto-hide-sample-after-import` | *(最新)* | **第四十五轮导入真实 VBO 后彻底隐藏/清除示例 VBO 与示例赛道**：① `useArchive` 新增 `ready` 初始化标记；② 一旦本地已有任意真实 VBO 场次，重新打开/刷新网页直接自动载入你最近一场真实记录（连 1 帧示例赛道都不闪现），不再加载示例 VBO；③ 同步自动清理历史中残留的示例场次与示例赛道，并隐藏设置中的「导出示例 .vbo」 |
+| `v55-auto-hide-sample-after-import` | `d27578c` | **第四十五轮导入真实 VBO 后彻底隐藏/清除示例 VBO 与示例赛道**：① `useArchive` 新增 `ready` 初始化标记；② 一旦本地已有任意真实 VBO 场次，重新打开/刷新网页直接自动载入你最近一场真实记录（连 1 帧示例赛道都不闪现），不再加载示例 VBO；③ 同步自动清理历史中残留的示例场次与示例赛道，并隐藏设置中的「导出示例 .vbo」 |
+| `v56-scrub-compensated-pedal-inference` | *(最新)* | **第四十六轮转弯摩擦拖滞补偿 + 卡丁车真实踏板抗抖动反演**：① 在 `physics.ts` 用纵向受力平衡公式 $a_x = a_{\text{engine}}(v)\cdot u - a_{\text{coast0}}(v) - a_{\text{scrub}}(a_y) - a_{\text{brake}}$ 扣减高速过弯/硬后轴侧偏摩擦拖滞，彻底消除全油过弯掉速时误判为松油或踩刹车；② 分母采用 $(a_{\max}(v) + a_{\text{coast0}}(v))$ 叠加满油平台锁定（`≥72% → 100%`）与保边滚动中值滤波（~0.35s），消除 10 Hz GPS 噪声引发的油门锯齿抖动；③ 同步在 `fullLapLineSolver.ts` 中对模拟圈采用相同的扣拖滞刹车/全油判定 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 

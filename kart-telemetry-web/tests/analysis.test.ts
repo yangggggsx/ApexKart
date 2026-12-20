@@ -266,4 +266,21 @@ it('identifies a physically monotonic vehicle dynamics model with strict frictio
   // even at 100% full throttle near straight top speed, high lateral steering load must physically scrub off speed (< 0).
   const highSpeedChicaneAccel = availableAccelG(vm, vm.topSpeedKmh * 0.99, lat55 * 0.88, 1.0).accelG;
   expect(highSpeedChicaneAccel).toBeLessThan(0);
+
+  // Scrub-compensated pedal inference: turning friction drag at high lateral G must NOT falsely trigger braking
+  // or drop throttle to 0%, and real straights should maintain clean flat-out 100% throttle plateaus.
+  const highLatMildDecel = base.allSamples.filter(
+    (p) => Math.abs(p.latG) >= 0.95 && p.longG >= -0.14 && p.longG <= -0.04,
+  );
+  if (highLatMildDecel.length > 0) {
+    const falselyBraking = highLatMildDecel.filter((p) => p.inferredBrake > 0).length;
+    expect(falselyBraking).toBe(0);
+  }
+  const flatOutStraight = base.allSamples.filter(
+    (p) => Math.abs(p.latG) < 0.2 && p.longG > 0.08 && p.speedKmh > 45,
+  );
+  expect(flatOutStraight.length).toBeGreaterThan(20);
+  const fullThrottleShare =
+    flatOutStraight.filter((p) => p.inferredThrottle === 100).length / flatOutStraight.length;
+  expect(fullThrottleShare).toBeGreaterThan(0.7);
 });
