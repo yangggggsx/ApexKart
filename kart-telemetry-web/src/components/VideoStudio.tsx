@@ -25,10 +25,13 @@ export function VideoStudio({
   onSyncS,
 }: Props) {
   const [mode, setMode] = useState<'duel' | 'single'>(region ? 'duel' : initialMode);
+  const refLap = session.laps.find((l) => l.lapNumber === session.referenceLapNumber);
+  const targetLap = session.laps.find((l) => l.lapNumber === session.targetLapNumber);
+  const lapDelta = refLap && targetLap ? targetLap.lapTime - refLap.lapTime : null;
 
   return (
-    <div className="space-y-3">
-      <div className="studio-switcher">
+    <div className={mode === 'duel' ? 'video-studio-shell' : 'space-y-3'}>
+      <div className="studio-switcher is-compact">
         <div className="segmented-tabs" role="tablist" aria-label="视频模式">
           <button
             role="tab"
@@ -36,7 +39,7 @@ export function VideoStudio({
             aria-pressed={mode === 'duel'}
             onClick={() => setMode('duel')}
           >
-            <Columns2 size={15} />
+            <Columns2 size={14} />
             双圈同步对比
           </button>
           <button
@@ -45,14 +48,37 @@ export function VideoStudio({
             aria-pressed={mode === 'single'}
             onClick={() => setMode('single')}
           >
-            <Film size={15} />
+            <Film size={14} />
             单圈 HUD 剪辑
           </button>
         </div>
-        <span className="text-xs text-slate-400">
+
+        {mode === 'duel' && refLap && targetLap && (
+          <div className="studio-lap-summary" aria-label="当前对比圈速">
+            <span className="text-sky-300">
+              基准 <b>L{refLap.lapNumber}</b>
+              {session.bestLapNumber === refLap.lapNumber && <small> PB</small>} ·{' '}
+              <b>{refLap.lapTime.toFixed(3)}s</b>
+            </span>
+            <span className="text-neutral-600">vs</span>
+            <span className="text-amber-300">
+              目标 <b>L{targetLap.lapNumber}</b>
+              {session.bestLapNumber === targetLap.lapNumber && <small> PB</small>} ·{' '}
+              <b>{targetLap.lapTime.toFixed(3)}s</b>
+            </span>
+            {lapDelta !== null && (
+              <span className={lapDelta >= 0 ? 'text-rose-400' : 'text-emerald-400'}>
+                Δ {lapDelta >= 0 ? '+' : ''}
+                {lapDelta.toFixed(3)}s
+              </span>
+            )}
+          </div>
+        )}
+
+        <span className="text-xs text-neutral-500 truncate max-w-[300px]">
           {files.ref.clip
-            ? `共享录像：${files.ref.clip.name}${files.ref.clip.clock ? ' · 已校准' : ' · 待以第 1 圈校准'}`
-            : '两种模式共享同一份录像与对齐时钟，无需重复导入'}
+            ? `${files.ref.clip.name}${files.ref.clip.clock ? ' · 已校准' : ' · 待校准'}`
+            : '双圈与单圈共享同一份录像'}
         </span>
       </div>
 
