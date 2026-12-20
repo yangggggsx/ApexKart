@@ -1,8 +1,8 @@
 import { MovieExport } from './MovieExport';
 import { dualTimeline } from '../export/timeline';
 import { duelOverlay } from '../export/duelOverlay';
-import { useMemo, useState } from 'react';
-import { Columns2, Pause, Play, Repeat2, StepBack, StepForward } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { Download, Pause, Play, Repeat2, StepBack, StepForward, X } from 'lucide-react';
 import { videoLaps } from '../telemetry/videoTimeline';
 import {
   frameAt,
@@ -69,7 +69,7 @@ function SpeedPlot({
           (p) =>
             (((p.s - span.start) * 1000) / Math.max(0.001, span.end - span.start)).toFixed(2) +
             ',' +
-            (48 - (42 * (p[`${side}SpeedKmh`] - lo)) / range).toFixed(2),
+            (40 - (34 * (p[`${side}SpeedKmh`] - lo)) / range).toFixed(2),
         )
         .join(' '),
     );
@@ -79,9 +79,9 @@ function SpeedPlot({
   return (
     <div className="duel-plot" title="按住或点击速度曲线任意位置拖动双圈同步进度">
       <svg
-        viewBox="0 0 1000 54"
+        viewBox="0 0 1000 44"
         preserveAspectRatio="none"
-        className="h-12 w-full block"
+        className="h-10 w-full block"
         aria-label="双圈速度曲线与同步进度条"
       >
         {sides.map((side, i) => (
@@ -95,13 +95,12 @@ function SpeedPlot({
           />
         ))}
         <path
-          d={'M' + cursor + ' 0v54'}
+          d={'M' + cursor + ' 0v44'}
           stroke="white"
           strokeWidth="1.6"
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      {/* Crisp progress rail + handle along bottom edge of speed curve */}
       <div className="duel-progress-rail" aria-hidden="true">
         <div className="duel-progress-fill" style={{ width: `${pct}%` }} />
         <div className="duel-progress-thumb" style={{ left: `${pct}%` }} />
@@ -136,24 +135,36 @@ type SyncTools = {
 };
 
 type Pair = { ref: VideoTiming; target: VideoTiming; live: boolean };
+
 function Player({
   session: g,
+  laps,
   files,
   pair,
   span,
   title,
+  onRef,
+  onTarget,
+  turnBar,
+  fileTools,
   syncTools,
 }: {
   session: SessionAnalytics;
+  laps: LapData[];
   files: Recordings;
   pair: Pair;
   span: Span;
   title: string;
+  onRef: (v: number) => void;
+  onTarget: (v: number) => void;
+  turnBar: ReactNode;
+  fileTools: ReactNode;
   syncTools?: SyncTools;
 }) {
   const { ref, target, live } = pair;
   const player = useDistancePlayer(ref, target, span, live);
   const { s, seek } = player;
+  const [exportOpen, setExportOpen] = useState(false);
   const frame = frameAt(g.alignedPoints, s);
   const maps = useMemo(
     () => ({ ref: route(g.alignedPoints, 'ref'), target: route(g.alignedPoints, 'target') }),
@@ -165,11 +176,18 @@ function Player({
   const loss = frame.delta - frameAt(g.alignedPoints, span.start).delta;
   const frameStep = 1 / files.fps;
   const refLapObj = g.laps.find((l) => l.lapNumber === g.referenceLapNumber);
+  const targetLapObj = g.laps.find((l) => l.lapNumber === g.targetLapNumber);
+  const lapDelta = refLapObj && targetLapObj ? targetLapObj.lapTime - refLapObj.lapTime : null;
   const currentRefSessionTime = (refLapObj?.startTime ?? 0) + frame.ref.time;
   const hasScaleDrift = !!syncTools && Math.abs(syncTools.scale - 1) > 0.001;
-  const driftMsPerLap = syncTools ? Math.round((syncTools.scale - 1) * (refLapObj?.lapTime ?? 48) * 1000) : 0;
+  const driftMsPerLap = syncTools
+    ? Math.round((syncTools.scale - 1) * (refLapObj?.lapTime ?? 48) * 1000)
+    : 0;
+  const canSelect = laps.length > 1;
+
   return (
     <div className="duel-player-shell">
+      {/* Core Hero: Two Side-by-Side Unobstructed Videos with Single-Source Lap Selectors on Top */}
       <div className="duel-lanes-grid">
         {sides.map((side) => {
           const lane = frame[side],
@@ -177,25 +195,45 @@ function Player({
           const clip = files.split ? files[side].clip : files.ref.clip;
           const isRef = side === 'ref';
           const lap = isRef ? g.referenceLapNumber : g.targetLapNumber;
-          const lapData = g.laps.find((l) => l.lapNumber === lap);
           return (
             <section className="duel-lane" key={side} style={{ color: colors[side] }}>
-              <div className="race-head px-3 py-1.5 text-xs font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <span>
-                    {labels[side]} · L{lap}
-                    {g.bestLapNumber === lap ? ' PB' : ''}
-                  </span>
-                  {lapData && (
-                    <span className="font-mono text-neutral-200">
-                      {lapData.lapTime.toFixed(3)}s
+              {/* Single-source title + lap selector directly above each video */}
+              <div className="duel-lane-head">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-semibold text-xs shrink-0">{labels[side]}</span>
+                  <select
+                    className="duel-lap-select"
+                    aria-label={'视频' + labels[side] + '圈'}
+                    value={lap}
+                    disabled={!canSelect}
+                    onChange={(e) => (isRef ? onRef : onTarget)(+e.target.value)}
+                  >
+                    {laps.map((l) => (
+                      <option key={l.lapNumber} value={l.lapNumber}>
+                        L{l.lapNumber} · {l.lapTime.toFixed(3)}s
+                        {g.bestLapNumber === l.lapNumber ? ' PB' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {!isRef && lapDelta !== null && (
+                    <span
+                      className={
+                        'font-mono text-xs shrink-0 ' +
+                        (lapDelta >= 0 ? 'text-rose-400' : 'text-emerald-400')
+                      }
+                    >
+                      {signed(lapDelta)}s
                     </span>
                   )}
+                </div>
+                <span className="font-mono text-xs text-neutral-300 shrink-0">
+                  {lane.time.toFixed(3)} s
                 </span>
-                <span className="font-mono text-neutral-300">{lane.time.toFixed(3)} s</span>
               </div>
+
+              {/* 100% Unobstructed Video Viewport (no floating speed box / timestamp / minimap covering video!) */}
               <div className="duel-screen">
-                {live && (
+                {live ? (
                   <video
                     muted
                     playsInline
@@ -207,69 +245,105 @@ function Player({
                     onLoadedMetadata={player.align}
                     onError={player.fail}
                   />
+                ) : (
+                  <svg
+                    className="duel-map"
+                    viewBox={map.view}
+                    aria-label={labels[side] + '走线'}
+                  >
+                    <polyline
+                      points={map.path}
+                      fill="none"
+                      stroke="#35445c"
+                      strokeWidth={map.unit * 9}
+                      strokeLinejoin="round"
+                    />
+                    <polyline
+                      points={map.path}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={map.unit * 2}
+                      strokeLinejoin="round"
+                    />
+                    <circle
+                      cx={lane.x}
+                      cy={-lane.y}
+                      r={map.unit * 7}
+                      stroke="white"
+                      fill="currentColor"
+                      strokeWidth={map.unit * 2}
+                    />
+                  </svg>
                 )}
-                <svg
-                  className={live ? 'duel-mini' : 'duel-map'}
-                  viewBox={map.view}
-                  aria-label={labels[side] + '走线'}
-                >
-                  <polyline
-                    points={map.path}
-                    fill="none"
-                    stroke="#35445c"
-                    strokeWidth={map.unit * 9}
-                    strokeLinejoin="round"
-                  />
-                  <polyline
-                    points={map.path}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={map.unit * 2}
-                    strokeLinejoin="round"
-                  />
-                  <circle
-                    cx={lane.x}
-                    cy={-lane.y}
-                    r={map.unit * 7}
-                    stroke="white"
-                    fill="currentColor"
-                    strokeWidth={map.unit * 2}
-                  />
-                </svg>
-                <div className="duel-badge">
-                  {live ? '视频 ' + pair[side].timeAt(s).toFixed(3) + ' s' : '遥测预览'}
-                </div>
-                <div className="duel-hud">
-                  <b>{lane.speed.toFixed(1)}</b> km/h
-                </div>
               </div>
-              <div className="duel-data">
-                <div className="grid gap-0.5">
+
+              {/* Clean Telemetry Strip Below Video (Speed + Pedals + G-G + Mini Track Map, 0% occlusion!) */}
+              <div className="duel-data-v2">
+                <div className="duel-speed-readout">
+                  <b>{lane.speed.toFixed(1)}</b>
+                  <span>km/h</span>
+                </div>
+                <div className="grid gap-0.5 min-w-0">
                   <span>油门 {Math.round(lane.throttle)}%</span>
                   <meter min="0" max="100" value={lane.throttle} />
                 </div>
-                <div className="grid gap-0.5">
+                <div className="grid gap-0.5 min-w-0">
                   <span>制动 {Math.round(lane.brake)}%</span>
                   <meter min="0" max="100" value={lane.brake} />
                 </div>
-                <svg width="34" height="34" viewBox="-21 -21 42 42" aria-label="横纵向加速度">
-                  <circle r="19" stroke="#677a98" fill="#071020" />
-                  <path d="M-19 0H19 M0 -19V19" stroke="#374961" />
-                  <circle
-                    r="3.3"
-                    fill="white"
-                    cx={-Math.max(-16, Math.min(16, lane.lat * 10))}
-                    cy={-Math.max(-16, Math.min(16, lane.long * 10))}
-                  />
-                </svg>
-                <span>
-                  横 {signed(lane.lat, 2)} g<br />纵 {signed(lane.long, 2)} g
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <svg width="30" height="30" viewBox="-21 -21 42 42" aria-label="横纵向加速度">
+                    <circle r="19" stroke="#52525b" fill="#09090b" />
+                    <path d="M-19 0H19 M0 -19V19" stroke="#27272a" />
+                    <circle
+                      r="3.4"
+                      fill="white"
+                      cx={-Math.max(-16, Math.min(16, lane.lat * 10))}
+                      cy={-Math.max(-16, Math.min(16, lane.long * 10))}
+                    />
+                  </svg>
+                  <span className="text-[10.5px] leading-tight text-neutral-400">
+                    横 {signed(lane.lat, 2)}g
+                    <br />纵 {signed(lane.long, 2)}g
+                  </span>
+                </div>
+                {live && (
+                  <svg
+                    className="duel-inline-map"
+                    viewBox={map.view}
+                    aria-label={labels[side] + '赛道位置'}
+                  >
+                    <polyline
+                      points={map.path}
+                      fill="none"
+                      stroke="#3f3f46"
+                      strokeWidth={map.unit * 7}
+                      strokeLinejoin="round"
+                    />
+                    <polyline
+                      points={map.path}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={map.unit * 2.5}
+                      strokeLinejoin="round"
+                    />
+                    <circle
+                      cx={lane.x}
+                      cy={-lane.y}
+                      r={map.unit * 10}
+                      stroke="white"
+                      fill="currentColor"
+                      strokeWidth={map.unit * 2.5}
+                    />
+                  </svg>
+                )}
               </div>
             </section>
           );
         })}
       </div>
+
+      {/* Bottom Dock: Playback + Corner Selector + Speed-Curve Progress Bar + Bottom-Right File Tools */}
       <div className="race-panel duel-controls-panel">
         <div className="race-head">
           <div className="duel-row">
@@ -298,28 +372,11 @@ function Player({
               <Repeat2 size={13} />
               循环
             </button>
-            {selected && (
-              <div className="hidden lg:inline-flex items-center gap-1 ml-1">
-                {(
-                  [
-                    ['入弯', selected.entryS],
-                    ['弯心', selected.apexS],
-                    ['出弯', selected.exitS],
-                  ] as const
-                ).map(([name, x]) => (
-                  <button
-                    key={name}
-                    aria-label={'定位' + name}
-                    disabled={x < span.start || x > span.end}
-                    onClick={() => seek(x)}
-                  >
-                    {name}
-                  </button>
-                ))}
-              </div>
-            )}
+            <span className="hidden xl:inline-block h-4 w-px bg-neutral-800 mx-0.5" />
+            {turnBar}
           </div>
-          <div className="duel-row font-mono text-xs">
+
+          <div className="duel-row font-mono text-xs shrink-0">
             <strong className="text-sm text-white">
               {turn?.id ?? '直道'} · {s.toFixed(1)} m
             </strong>
@@ -327,108 +384,123 @@ function Player({
               全圈 Δ {signed(frame.delta)} s
             </span>
             <span>区间 Δ {signed(loss)} s</span>
-            <span>速度差 {signed(frame.speedDiff, 1)} km/h</span>
+            <span>差 {signed(frame.speedDiff, 1)} km/h</span>
           </div>
         </div>
+
         <SpeedPlot grid={g.alignedPoints} span={span} s={s} seek={seek} />
-        <div className="race-head text-[11px] text-neutral-400">
-          <button onClick={() => seek(span.start)}>{span.start.toFixed(0)} m</button>
-          <span>
-            {title} · 拖动曲线/进度条同步定位 · <span className="text-sky-400">基准</span> /{' '}
-            <span className="text-amber-400">目标</span>
-            {live && player.playing
-              ? ` · 偏差 ${Math.round(Math.abs(player.skew) * 1000)} ms`
-              : ''}
-          </span>
-          <button onClick={() => seek(span.end)}>{span.end.toFixed(0)} m</button>
-        </div>
+
         {player.error && (
           <div role="alert" className="text-xs text-rose-300">
             {player.error}
           </div>
         )}
-        {live && syncTools && (
-          <div className="sync-nudge-bar">
-            {hasScaleDrift && (
-              <div className="sync-drift-warn">
-                <span>
-                  检测到双点时钟比例偏差（{syncTools.scale.toFixed(4)}×，每圈约{' '}
-                  {driftMsPerLap >= 0 ? '+' : ''}
-                  {driftMsPerLap} ms），连续录像易导致圈间错位
-                </span>
-                <button
-                  type="button"
-                  className="race-primary"
-                  onClick={() => syncTools.lockUnityScale(currentRefSessionTime)}
-                >
-                  锁定 1.000× 消除漂移
-                </button>
-              </div>
-            )}
-            <div className="sync-nudge-row">
-              <div
-                className="sync-nudge-group"
-                title="同时平移左右两侧录像与遥测时钟的整体偏移"
-              >
-                <span className="sync-nudge-label">整体画面微调</span>
-                <button type="button" onClick={() => syncTools.nudgeGlobal(-0.5)}>
-                  -0.5s
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeGlobal(-0.1)}>
-                  -0.1s
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeGlobal(-frameStep)}>
-                  -1帧
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeGlobal(frameStep)}>
-                  +1帧
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeGlobal(0.1)}>
-                  +0.1s
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeGlobal(0.5)}>
-                  +0.5s
-                </button>
-              </div>
-              <div
-                className="sync-nudge-group"
-                title="左侧基准视频不动，仅单独微调右侧目标视频画面以精确对齐同一位置"
-              >
-                <span className="sync-nudge-label text-amber-400">
-                  仅右侧微调（{signed(syncTools.targetTrim, 2)}s）
-                </span>
-                <button type="button" onClick={() => syncTools.nudgeTarget(-0.2)}>
-                  -0.2s
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeTarget(-0.05)}>
-                  -0.05s
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeTarget(-frameStep)}>
-                  -1帧
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeTarget(frameStep)}>
-                  +1帧
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeTarget(0.05)}>
-                  +0.05s
-                </button>
-                <button type="button" onClick={() => syncTools.nudgeTarget(0.2)}>
-                  +0.2s
-                </button>
-                {Math.abs(syncTools.targetTrim) > 0.001 && (
-                  <button type="button" onClick={syncTools.resetTargetTrim}>
-                    归零
+
+        {/* Bottom Utility Row: Fine Alignment (left) + Video Import / Calibration / Clear / Export (bottom-right) */}
+        <div className="duel-utility-row">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {live && syncTools ? (
+              <>
+                {hasScaleDrift && (
+                  <button
+                    type="button"
+                    className="race-primary"
+                    title={`双点时钟比例偏差 ${syncTools.scale.toFixed(4)}×（每圈约 ${driftMsPerLap} ms）`}
+                    onClick={() => syncTools.lockUnityScale(currentRefSessionTime)}
+                  >
+                    锁定 1.000× 消漂移
                   </button>
                 )}
-              </div>
-            </div>
+                <div className="sync-nudge-group" title="同时平移左右两段录像与遥测时钟的整体偏移">
+                  <span className="sync-nudge-label">整体微调</span>
+                  <button type="button" onClick={() => syncTools.nudgeGlobal(-0.5)}>
+                    -0.5s
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeGlobal(-0.1)}>
+                    -0.1s
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeGlobal(-frameStep)}>
+                    -1帧
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeGlobal(frameStep)}>
+                    +1帧
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeGlobal(0.1)}>
+                    +0.1s
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeGlobal(0.5)}>
+                    +0.5s
+                  </button>
+                </div>
+                <div
+                  className="sync-nudge-group"
+                  title="左侧基准视频不动，仅单独微调右侧目标视频画面以精确对齐"
+                >
+                  <span className="sync-nudge-label text-amber-400">
+                    仅右侧({signed(syncTools.targetTrim, 2)}s)
+                  </span>
+                  <button type="button" onClick={() => syncTools.nudgeTarget(-0.2)}>
+                    -0.2s
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeTarget(-0.05)}>
+                    -0.05s
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeTarget(-frameStep)}>
+                    -1帧
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeTarget(frameStep)}>
+                    +1帧
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeTarget(0.05)}>
+                    +0.05s
+                  </button>
+                  <button type="button" onClick={() => syncTools.nudgeTarget(0.2)}>
+                    +0.2s
+                  </button>
+                  {Math.abs(syncTools.targetTrim) > 0.001 && (
+                    <button type="button" onClick={syncTools.resetTargetTrim}>
+                      归零
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <span className="text-[11px] text-neutral-500">
+                拖动速度曲线同步定位 · 右下角可导入或校准本地车载录像
+              </span>
+            )}
           </div>
-        )}
+
+          <div className="duel-row shrink-0">
+            {fileTools}
+            {live && (
+              <button type="button" onClick={() => setExportOpen(true)}>
+                <Download size={13} />
+                导出 MP4
+              </button>
+            )}
+          </div>
+        </div>
       </div>
-      {live && (
-        <details className="duel-export-drawer">
-          <summary>导出双圈对比视频（MP4）</summary>
-          <div className="pt-2">
+
+      {/* Compact Export Modal (takes 0px layout height until clicked) */}
+      {live && exportOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setExportOpen(false)}
+        >
+          <div className="w-full max-w-xl space-y-2" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                className="ghost"
+                aria-label="关闭导出窗口"
+                onClick={() => setExportOpen(false)}
+              >
+                <X size={14} />
+                关闭
+              </button>
+            </div>
             <MovieExport
               dual
               pause={() => seek(s)}
@@ -451,11 +523,12 @@ function Player({
               })}
             />
           </div>
-        </details>
+        </div>
       )}
     </div>
   );
 }
+
 const virtual: Clock = { offset: 0, scale: 1, duration: Number.MAX_SAFE_INTEGER };
 function makePair(
   g: SessionAnalytics,
@@ -536,21 +609,90 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
     files[side].set({ file, url: URL.createObjectURL(file), name: file.name });
     edit(side);
   };
-  return (
-    <div className="race duel duel-cockpit">
-      <section className="race-panel duel-topbar">
-        <div className="race-head">
+
+  const turnBar = (
+    <div className="duel-row">
+      <button aria-pressed={!range} onClick={() => choose(undefined)}>
+        全圈
+      </button>
+      {g.review.turns.map((t) => (
+        <button
+          key={t.id}
+          aria-pressed={range?.start === t.start && range?.end === t.end}
+          onClick={() => choose({ ...t, name: t.id })}
+        >
+          {t.id}
+        </button>
+      ))}
+      {worst && (
+        <button onClick={() => choose({ ...worst, name: worst.id })} title={`损失最大 ${worst.id}`}>
+          最慢 {worst.id}
+        </button>
+      )}
+      {region && region.name.includes('–') && (
+        <button aria-pressed={range === region} onClick={() => choose(region)}>
+          {region.name}
+        </button>
+      )}
+    </div>
+  );
+
+  const fileTools = (
+    <>
+      <select
+        aria-label="录像来源"
+        value={+files.split}
+        disabled={!!editing}
+        onChange={(e) => files.setSplit(!!+e.target.value)}
+      >
+        <option value={0}>整场录像</option>
+        <option value={1}>两段录像</option>
+      </select>
+      <select
+        aria-label="步进帧率"
+        value={files.fps}
+        onChange={(e) => files.setFps(+e.target.value)}
+      >
+        {[24, 25, 29.97, 30, 50, 59.94, 60, 120].map((n) => (
+          <option key={n} value={n}>
+            {n}fps
+          </option>
+        ))}
+      </select>
+      {sides
+        .filter((side) => files.split || side === 'ref')
+        .map((side) => {
+          const file = files[side].clip;
+          const label = files.split ? labels[side] : '录像';
+          return (
+            <div key={side} className="duel-row min-w-0">
+              {file && (
+                <button title={file.name} onClick={() => edit(side)}>
+                  {file.clock ? (file.second ? '双点校准' : '单点校准') : '去校准'}
+                </button>
+              )}
+              <ImportClip
+                label={(file ? '更换' : '导入') + label}
+                load={(f) => load(side, f)}
+              />
+            </div>
+          );
+        })}
+      {(a || b) && <button onClick={files.clear}>清除录像</button>}
+    </>
+  );
+
+  if (!canSelect || !ref || !pair) {
+    return (
+      <div className="race duel duel-cockpit">
+        <section className="race-panel space-y-2">
           <div className="duel-row">
-            <h3 className="hidden xl:inline-flex">
-              <Columns2 size={15} />
-              双圈同步
-            </h3>
             {sides.map((side) => (
               <select
                 key={side}
                 aria-label={'视频' + labels[side] + '圈'}
                 value={side === 'ref' ? g.referenceLapNumber : g.targetLapNumber}
-                disabled={!canSelect || !!editing}
+                disabled={!canSelect}
                 onChange={(e) => (side === 'ref' ? onRef : onTarget)(+e.target.value)}
               >
                 {side === 'ref' && !ref && <option value={0}>外部 · 请选择本场圈</option>}
@@ -561,64 +703,22 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
                 ))}
               </select>
             ))}
-            {pair && !editing && (
-              <>
-                {sides
-                  .filter((side) => files.split || side === 'ref')
-                  .map((side) => {
-                    const file = files[side].clip;
-                    const label = files.split ? labels[side] : '整场';
-                    return (
-                      <div key={side} className="duel-row min-w-0">
-                        <ImportClip
-                          label={(file ? '更换' : '导入') + label + '录像'}
-                          load={(f) => load(side, f)}
-                        />
-                        {file && (
-                          <button title={file.name} onClick={() => edit(side)}>
-                            <span className="max-w-28 truncate">{file.name}</span>
-                            {file.clock ? (file.second ? '双点校准' : '单点校准') : '待校准'}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                {(a || b) && <button onClick={files.clear}>清除录像</button>}
-              </>
-            )}
           </div>
-          <div className="duel-row">
-            <select
-              aria-label="录像来源"
-              value={+files.split}
-              disabled={!!editing}
-              onChange={(e) => files.setSplit(!!+e.target.value)}
-            >
-              <option value={0}>一段整场录像</option>
-              <option value={1}>两段独立录像</option>
-            </select>
-            <select
-              aria-label="步进帧率"
-              value={files.fps}
-              onChange={(e) => files.setFps(+e.target.value)}
-            >
-              {[24, 25, 29.97, 30, 50, 59.94, 60, 120].map((n) => (
-                <option key={n} value={n}>
-                  {n} fps
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-        {!canSelect ? (
-          <p className="mt-1.5 text-xs">本场至少需要两个有效完整圈才能双圈对比。</p>
-        ) : !ref ? (
-          <p className="mt-1.5 text-xs">外部参考有独立时钟，请在上方选择本场基准圈。</p>
-        ) : !pair ? (
-          <p className="mt-1.5 text-xs">请选择两个不同的本场有效圈。</p>
-        ) : null}
-      </section>
-      {pair && editing ? (
+          <p className="text-xs">
+            {!canSelect
+              ? '本场至少需要两个有效完整圈才能双圈对比。'
+              : !ref
+                ? '外部参考有独立时钟，请在上方选择本场基准圈。'
+                : '请选择两个不同的本场有效圈。'}
+          </p>
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="race duel duel-cockpit">
+      {editing ? (
         <Alignment
           key={editing}
           files={files}
@@ -629,73 +729,35 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
           selected={editing === 'ref' ? g.referenceLapNumber : g.targetLapNumber}
           close={() => edit(undefined)}
         />
+      ) : !span ? (
+        <section className="race-panel space-y-2 text-amber-300">
+          <p>录像未共同覆盖所选区间。请检查过线校准、圈号或切换分析范围。</p>
+          <div className="duel-row">{turnBar}</div>
+          <div className="duel-row">{fileTools}</div>
+        </section>
       ) : (
-        pair && (
-          <>
-            <div className="duel-turn-bar">
-              <div className="duel-row">
-                <button aria-pressed={!range} onClick={() => choose(undefined)}>
-                  全圈
-                </button>
-                {g.review.turns.map((t) => (
-                  <button
-                    key={t.id}
-                    aria-pressed={range?.start === t.start && range?.end === t.end}
-                    onClick={() => choose({ ...t, name: t.id })}
-                  >
-                    {t.id}
-                  </button>
-                ))}
-                {worst && (
-                  <button onClick={() => choose({ ...worst, name: worst.id })}>
-                    损失最大 · {worst.id} +{worst.delta.toFixed(3)} s
-                  </button>
-                )}
-                {region && region.name.includes('–') && (
-                  <button aria-pressed={range === region} onClick={() => choose(region)}>
-                    {region.name}
-                  </button>
-                )}
-              </div>
-              {!pair.live && (a || b) && (
-                <span className="text-xs text-amber-300">
-                  请完成{!a?.clock ? (files.split ? '基准' : '整场') : '目标'}录像校准
-                </span>
-              )}
-            </div>
-            {!span ? (
-              <section className="race-panel text-amber-300">
-                录像未共同覆盖所选区间。请检查过线校准、圈号或切换分析范围。
-              </section>
-            ) : (
-              <>
-                {(span.start - current.start > 0.01 || current.end - span.end > 0.01) && (
-                  <p className="px-2 text-xs text-amber-300">
-                    录像仅部分覆盖，已限制在两圈共同可用的 {span.start.toFixed(1)}–
-                    {span.end.toFixed(1)} m。
-                  </p>
-                )}
-                <Player
-                  key={[
-                    g.referenceLapNumber,
-                    g.targetLapNumber,
-                    a?.url,
-                    b?.url,
-                    current.start,
-                    current.end,
-                    pair.live,
-                  ].join('|')}
-                  session={g}
-                  files={files}
-                  pair={pair}
-                  span={span}
-                  title={current.name}
-                  syncTools={syncTools}
-                />
-              </>
-            )}
-          </>
-        )
+        <Player
+          key={[
+            g.referenceLapNumber,
+            g.targetLapNumber,
+            a?.url,
+            b?.url,
+            current.start,
+            current.end,
+            pair.live,
+          ].join('|')}
+          session={g}
+          laps={laps}
+          files={files}
+          pair={pair}
+          span={span}
+          title={current.name}
+          onRef={onRef}
+          onTarget={onTarget}
+          turnBar={turnBar}
+          fileTools={fileTools}
+          syncTools={syncTools}
+        />
       )}
     </div>
   );

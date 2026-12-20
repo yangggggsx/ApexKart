@@ -1949,7 +1949,8 @@ footer {
   flex-direction: column;
   gap: var(--gap);
   height: calc(100vh - 56px);
-  min-height: 560px;
+  min-height: 520px;
+  overflow: hidden;
   background: #000000;
 }
 .duel-cockpit {
@@ -1958,20 +1959,7 @@ footer {
   gap: var(--gap);
   flex: 1 1 0;
   min-height: 0;
-}
-.duel-topbar {
-  padding: 7px 12px !important;
-  flex-shrink: 0;
-}
-.duel-turn-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 12px;
-  background: var(--surface);
-  flex-shrink: 0;
+  overflow: hidden;
 }
 .duel-player-shell {
   display: flex;
@@ -1979,6 +1967,7 @@ footer {
   gap: var(--gap);
   flex: 1 1 0;
   min-height: 0;
+  overflow: hidden;
 }
 .duel-lanes-grid {
   display: grid;
@@ -1991,25 +1980,102 @@ footer {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
+}
+.duel-lane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  flex-shrink: 0;
+  border-bottom: 1px solid #16161a;
+}
+.duel-lap-select {
+  height: 24px !important;
+  padding: 0 8px !important;
+  font-size: 12px !important;
+  font-family: var(--data);
+  font-weight: 700;
+  background: #141418 !important;
+  border: 1px solid #26262e !important;
+  color: inherit !important;
 }
 .duel-lanes-grid .duel-screen {
   flex: 1 1 0;
-  min-height: 180px;
+  min-height: 160px;
   max-height: none;
   aspect-ratio: auto;
+  background: #000000;
 }
-.duel-lanes-grid .duel-data {
-  padding: 4px 10px;
+.duel-data-v2 {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  align-items: center;
   gap: 10px;
-  font-size: 11px;
+  padding: 5px 10px;
+  font: 600 11px var(--data);
+  color: #a1a1aa;
+  border-top: 1px solid #16161a;
+  flex-shrink: 0;
+}
+.duel-data-v2 meter {
+  width: 100%;
+  height: 8px;
+  background: none;
+}
+.duel-data-v2 meter::-webkit-meter-bar {
+  background: #1d2432;
+  border: 0;
+}
+.duel-data-v2 div:nth-child(2) meter::-webkit-meter-optimum-value {
+  background: #34d399;
+}
+.duel-data-v2 div:nth-child(3) meter::-webkit-meter-optimum-value {
+  background: #fb7185;
+}
+.duel-speed-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 78px;
+}
+.duel-speed-readout b {
+  font: 700 20px/1 var(--timing);
+  color: #ffffff;
+}
+.duel-speed-readout span {
+  font-size: 10px;
+  color: #71717a;
+}
+.duel-inline-map {
+  width: 44px;
+  height: 28px;
+  display: block;
   flex-shrink: 0;
 }
 .duel-controls-panel {
-  padding: 8px 12px !important;
+  padding: 7px 12px !important;
   display: flex;
   flex-direction: column;
   gap: 6px;
   flex-shrink: 0;
+}
+.duel-utility-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid #18181c;
+}
+.duel-utility-row button,
+.duel-utility-row select,
+.duel-utility-row .clip-import {
+  height: 24px !important;
+  padding: 0 7px !important;
+  font-size: 11px !important;
 }
 .duel-progress-rail {
   position: relative;
@@ -2034,23 +2100,52 @@ footer {
   border: 2px solid var(--accent);
   transform: translate(-50%, -50%);
 }
-.duel-export-drawer {
-  background: var(--surface);
-  padding: 6px 12px;
-  font-size: 12px;
-  color: var(--muted);
-  flex-shrink: 0;
+/* Single-screen video calibration shell */
+.duel-align-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 10px 14px !important;
+  overflow: hidden;
 }
-.duel-export-drawer summary {
-  cursor: pointer;
-  font-weight: 600;
-  color: #d4d4d8;
+.duel-align-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+  gap: 14px;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.duel-align-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+.duel-align-video-wrap {
+  flex: 1 1 0;
+  min-height: 160px;
+  background: #000000;
+  overflow: hidden;
+}
+.duel-align-right {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 @media (max-width: 960px) {
   .video-studio-shell {
     height: auto;
+    overflow: visible;
   }
-  .duel-lanes-grid {
+  .duel-lanes-grid,
+  .duel-align-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .duel-lanes-grid .duel-screen {

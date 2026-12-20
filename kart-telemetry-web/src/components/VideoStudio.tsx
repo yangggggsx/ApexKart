@@ -25,9 +25,6 @@ export function VideoStudio({
   onSyncS,
 }: Props) {
   const [mode, setMode] = useState<'duel' | 'single'>(region ? 'duel' : initialMode);
-  const refLap = session.laps.find((l) => l.lapNumber === session.referenceLapNumber);
-  const targetLap = session.laps.find((l) => l.lapNumber === session.targetLapNumber);
-  const lapDelta = refLap && targetLap ? targetLap.lapTime - refLap.lapTime : null;
 
   return (
     <div className={mode === 'duel' ? 'video-studio-shell' : 'space-y-3'}>
@@ -53,32 +50,10 @@ export function VideoStudio({
           </button>
         </div>
 
-        {mode === 'duel' && refLap && targetLap && (
-          <div className="studio-lap-summary" aria-label="当前对比圈速">
-            <span className="text-sky-300">
-              基准 <b>L{refLap.lapNumber}</b>
-              {session.bestLapNumber === refLap.lapNumber && <small> PB</small>} ·{' '}
-              <b>{refLap.lapTime.toFixed(3)}s</b>
-            </span>
-            <span className="text-neutral-600">vs</span>
-            <span className="text-amber-300">
-              目标 <b>L{targetLap.lapNumber}</b>
-              {session.bestLapNumber === targetLap.lapNumber && <small> PB</small>} ·{' '}
-              <b>{targetLap.lapTime.toFixed(3)}s</b>
-            </span>
-            {lapDelta !== null && (
-              <span className={lapDelta >= 0 ? 'text-rose-400' : 'text-emerald-400'}>
-                Δ {lapDelta >= 0 ? '+' : ''}
-                {lapDelta.toFixed(3)}s
-              </span>
-            )}
-          </div>
-        )}
-
-        <span className="text-xs text-neutral-500 truncate max-w-[300px]">
+        <span className="text-xs text-neutral-500 truncate max-w-[340px]">
           {files.ref.clip
             ? `${files.ref.clip.name}${files.ref.clip.clock ? ' · 已校准' : ' · 待校准'}`
-            : '双圈与单圈共享同一份录像'}
+            : '双圈与单圈共享同一份本地录像'}
         </span>
       </div>
 
