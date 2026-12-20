@@ -44,9 +44,17 @@ export function useRecordings() {
 }
 export type Recordings = ReturnType<typeof useRecordings>;
 
-export function ImportClip({ label, load }: { label: string; load: (f: File) => void }) {
+export function ImportClip({
+  label,
+  load,
+  className = '',
+}: {
+  label: string;
+  load: (f: File) => void;
+  className?: string;
+}) {
   return (
-    <label className="clip-import">
+    <label className={'clip-import' + (className ? ' ' + className : '')}>
       <Upload size={14} />
       {label}
       <input

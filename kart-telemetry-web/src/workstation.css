@@ -1928,6 +1928,20 @@ footer {
   padding: 5px 12px;
   flex-shrink: 0;
 }
+.clip-import.is-prominent {
+  height: 28px !important;
+  padding: 0 12px !important;
+  background: var(--accent) !important;
+  color: #000000 !important;
+  border: none !important;
+  font-weight: 700 !important;
+  font-size: 12px !important;
+  border-radius: 2px !important;
+  cursor: pointer;
+}
+.clip-import.is-prominent:hover {
+  filter: brightness(1.08);
+}
 .studio-lap-summary {
   display: inline-flex;
   flex-wrap: wrap;

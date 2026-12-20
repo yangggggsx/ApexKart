@@ -26,6 +26,8 @@ type Props = {
   session: SessionAnalytics;
   files: Recordings;
   region?: Region;
+  editing?: Side;
+  onEdit?: (side?: Side) => void;
   onRef: (v: number) => void;
   onTarget: (v: number) => void;
 };
@@ -466,7 +468,7 @@ function Player({
               </>
             ) : (
               <span className="text-[11px] text-neutral-500">
-                拖动速度曲线同步定位 · 右下角可导入或校准本地车载录像
+                拖动速度曲线同步定位 · 点上方「导入本地录像」即可同步实拍画面
               </span>
             )}
           </div>
@@ -547,11 +549,21 @@ function makePair(
   };
 }
 
-export function DistanceComparison({ session: g, files, region, onRef, onTarget }: Props) {
+export function DistanceComparison({
+  session: g,
+  files,
+  region,
+  editing: controlledEditing,
+  onEdit,
+  onRef,
+  onTarget,
+}: Props) {
   const laps = videoLaps(g.laps);
   const ref = laps.find((l) => l.lapNumber === g.referenceLapNumber);
   const target = laps.find((l) => l.lapNumber === g.targetLapNumber) ?? laps[0];
-  const [editing, edit] = useState<Side>();
+  const [localEditing, setLocalEditing] = useState<Side>();
+  const editing = onEdit ? controlledEditing : localEditing;
+  const edit = onEdit ?? setLocalEditing;
   const [range, choose] = useState<Region | undefined>(region);
   const [targetTrim, setTargetTrim] = useState(0);
   const a = files.ref.clip,
@@ -663,16 +675,15 @@ export function DistanceComparison({ session: g, files, region, onRef, onTarget 
         .filter((side) => files.split || side === 'ref')
         .map((side) => {
           const file = files[side].clip;
+          if (!file) return null;
           const label = files.split ? labels[side] : '录像';
           return (
             <div key={side} className="duel-row min-w-0">
-              {file && (
-                <button title={file.name} onClick={() => edit(side)}>
-                  {file.clock ? (file.second ? '双点校准' : '单点校准') : '去校准'}
-                </button>
-              )}
+              <button title={file.name} onClick={() => edit(side)}>
+                {file.clock ? (file.second ? '双点校准' : '单点校准') : '去校准'}
+              </button>
               <ImportClip
-                label={(file ? '更换' : '导入') + label}
+                label={'更换' + label}
                 load={(f) => load(side, f)}
               />
             </div>
