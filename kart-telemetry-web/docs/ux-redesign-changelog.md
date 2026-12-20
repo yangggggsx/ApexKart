@@ -63,7 +63,8 @@
 | `v50-fix-import-btn-layout` | `1eb945a` | 修复顶部栏「导入本地录像」按钮 `.clip-import` 图标与文字垂直叠行样式 |
 | `v51-clean-sync-stepper` | `fe36e55` | **第四十二轮双圈视频微调条精简重构**：将底部拥挤的 13 个并排方框按钮精简为 1 组「`仅右侧 | 整体`」分段切换 + 一体化无边框步进条（`−0.1s · −1帧 · 实时偏差 · +1帧 · +0.1s`）+ 轻量「归零」链接，默认选中高频使用的「仅右侧」，视觉清爽克制 |
 | `v52-cloudflare-workers-config` | `846fe8c` | 新增 Cloudflare Workers Static Assets 配置文件 `kart-telemetry-web/wrangler.jsonc`（指向 `./dist` + `single-page-application` 路由与可观测性），支持 Cloudflare Git 自动构建并一键执行 `npx wrangler deploy` |
-| `v53-track-template-json-import-export` | *(最新)* | **第四十三轮赛道模板 JSON 导出/导入（跨设备与同学共享标准起终点与弯道）**：在 `trackModel.ts` 新增 `serializeTrackBundle` / `parseTrackBundle` / `upsertTrack`，并在「个人中心 → 起终点 / 分段校准」新增 **「导出 JSON」** 与 **「导入 JSON」** 按钮，一键打包/还原起终点线、弯道分段与卫星底图偏移，同学导入后上传同赛道 VBO 自动对齐同一圈号与弯道 |
+| `v53-track-template-json-import-export` | `f73f41f` | **第四十三轮赛道模板 JSON 导出/导入（跨设备与同学共享标准起终点与弯道）**：在 `trackModel.ts` 新增 `serializeTrackBundle` / `parseTrackBundle` / `upsertTrack`，并在「个人中心 → 起终点 / 分段校准」新增 **「导出 JSON」** 与 **「导入 JSON」** 按钮，一键打包/还原起终点线、弯道分段与卫星底图偏移，同学导入后上传同赛道 VBO 自动对齐同一圈号与弯道 |
+| `v54-driver-library-delete-track-json-btn` | *(最新)* | **第四十四轮个人中心补齐「删除赛道」「车手档案库」并修复导入 JSON 按钮框样式**：① 在 `storage.ts` 新增原子级 `removeCourse` 并在个人中心「重命名赛道」旁加入带二次确认的「删除赛道」按钮；② 新建 `driverProfile.ts` 车手档案库（支持新建/编辑/切换/删除多位车手，含姓名、车号、车型组别、体重、常跑主场与备注）；③ 将 `TrackEditor.tsx` 的「导入 JSON」改为原生 `<button>` 触发文件选择，与「导出 JSON」像素级对齐，并加固 `.race label.clip-import` 防叠行 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 

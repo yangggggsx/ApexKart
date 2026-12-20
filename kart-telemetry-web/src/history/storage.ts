@@ -117,3 +117,13 @@ export const renameCourse = (trackId: string, name: string) =>
     if (!course) return;
     await read(courses.put({ ...course, model: { ...course.model, name } }));
   });
+export const removeCourse = (trackId: string) =>
+  transact('readwrite', async (entries, courses, logs) => {
+    const matched: Entry[] = await read(entries.index('trackId').getAll(trackId));
+    for (const e of matched) {
+      await read(entries.delete(e.id));
+      await read(logs.delete(e.id));
+    }
+    await read(courses.delete(trackId));
+    return matched.length;
+  });

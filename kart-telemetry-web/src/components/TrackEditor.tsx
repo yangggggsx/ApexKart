@@ -373,6 +373,7 @@ export function TrackEditor({
   const [addingMode, setAddingMode] = useState(false);
   const [message, setMessage] = useState('');
   const [deleting, setDeleting] = useState('');
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraft(track);
@@ -596,32 +597,25 @@ export function TrackEditor({
             <Download size={14} />
             导出 JSON
           </button>
-          <label
-            className="clip-import"
-            style={{
-              height: '32px',
-              padding: '0 10px',
-              background: '#16161a',
-              border: '1px solid #2c2c34',
-              borderRadius: '2px',
-              fontSize: '12.5px',
-              color: '#e4e4e7',
-            }}
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
             title="导入他人分享的赛道 JSON 模板，自动同步起终点线、弯道与卫星偏移"
           >
             <Upload size={14} />
             导入 JSON
-            <input
-              type="file"
-              accept=".json,application/json"
-              className="sr-only"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (file) void importJsonFile(file);
-              }}
-            />
-          </label>
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void importJsonFile(file);
+            }}
+          />
           <button type="button" onClick={() => apply()}>
             恢复自动识别
           </button>

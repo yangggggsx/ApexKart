@@ -12,10 +12,19 @@ import {
   Trash2,
   Trophy,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { type Catalog, type Course, type Entry, chronological, rank, validDay } from './model';
-import { edit, remove, renameCourse } from './storage';
+import { edit, remove, removeCourse, renameCourse } from './storage';
+import {
+  deleteDriverProfile,
+  loadDriverLibrary,
+  saveDriverLibrary,
+  upsertDriverProfile,
+  type DriverLibrary,
+  type DriverProfile,
+} from './driverProfile';
 import { reopen, type Loaded } from './useArchive';
 import { Trend, Delta, seconds } from './Trend';
 import { TrackEditor } from '../components/TrackEditor';
@@ -63,9 +72,90 @@ export function History({
   const [courseId, setCourse] = useState(current?.trackId);
   const [showAllCourses, setShowAllCourses] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [confirmDeleteCourse, setConfirmDeleteCourse] = useState(false);
   const [trackDraft, setTrackDraft] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // Driver Profile Library state
+  const [driverLib, setDriverLib] = useState<DriverLibrary>(() => loadDriverLibrary());
+  const [driverPanelOpen, setDriverPanelOpen] = useState(false);
+  const activeDriver =
+    driverLib.drivers.find((d) => d.id === driverLib.activeId) ?? driverLib.drivers[0];
+  const [driverDraft, setDriverDraft] = useState<Omit<DriverProfile, 'updatedAt'>>(() => ({
+    id: activeDriver.id,
+    name: activeDriver.name,
+    number: activeDriver.number,
+    kartClass: activeDriver.kartClass,
+    weightKg: activeDriver.weightKg,
+    homeTrack: activeDriver.homeTrack,
+    note: activeDriver.note,
+  }));
+
+  const selectDriver = (id: string) => {
+    const found = driverLib.drivers.find((d) => d.id === id);
+    if (!found) return;
+    const next = { ...driverLib, activeId: id };
+    saveDriverLibrary(next);
+    setDriverLib(next);
+    setDriverDraft({
+      id: found.id,
+      name: found.name,
+      number: found.number,
+      kartClass: found.kartClass,
+      weightKg: found.weightKg,
+      homeTrack: found.homeTrack,
+      note: found.note,
+    });
+  };
+
+  const startNewDriver = () => {
+    const id = 'driver-' + Date.now().toString(36);
+    setDriverDraft({
+      id,
+      name: '',
+      number: '',
+      kartClass: '270cc 四冲程',
+      weightKg: '',
+      homeTrack: course ? nameOf(course.id) : '',
+      note: '',
+    });
+    setDriverPanelOpen(true);
+  };
+
+  const commitDriver = () => {
+    const next = upsertDriverProfile(driverLib, driverDraft);
+    setDriverLib(next);
+    const saved = next.drivers.find((d) => d.id === next.activeId)!;
+    setDriverDraft({
+      id: saved.id,
+      name: saved.name,
+      number: saved.number,
+      kartClass: saved.kartClass,
+      weightKg: saved.weightKg,
+      homeTrack: saved.homeTrack,
+      note: saved.note,
+    });
+    setMessage(`已保存车手档案「${saved.name}」`);
+  };
+
+  const removeActiveDriver = () => {
+    if (driverLib.drivers.length <= 1) return;
+    const removedName = activeDriver.name;
+    const next = deleteDriverProfile(driverLib, activeDriver.id);
+    setDriverLib(next);
+    const cur = next.drivers.find((d) => d.id === next.activeId)!;
+    setDriverDraft({
+      id: cur.id,
+      name: cur.name,
+      number: cur.number,
+      kartClass: cur.kartClass,
+      weightKg: cur.weightKg,
+      homeTrack: cur.homeTrack,
+      note: cur.note,
+    });
+    setMessage(`已删除车手「${removedName}」`);
+  };
 
   const rows = data.entries.slice().sort(chronological);
   const course =
@@ -109,16 +199,48 @@ export function History({
     });
   };
 
+  const commitDeleteCourse = () => {
+    if (!course) return;
+    const targetId = course.id;
+    const targetTitle = nameOf(targetId);
+    const nextCourse = data.courses.find((c) => c.id !== targetId);
+    setConfirmDeleteCourse(false);
+    setRenaming(false);
+    void act(async () => {
+      const removedSessions = await removeCourse(targetId);
+      setCourse(nextCourse?.id);
+      return `已删除赛道「${targetTitle}」（同时移除 ${removedSessions} 场关联记录）`;
+    });
+  };
+
+  const currentCourseSessionCount = course
+    ? rows.filter((e) => e.trackId === course.id).length
+    : 0;
+
   return (
     <div className="race history space-y-4">
-      {/* Driver Profile Header */}
+      {/* Driver Profile Header + Driver Library */}
       <section className="home-banner">
-        <div className="flex items-center gap-4">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-amber-500/40 bg-amber-500/15 text-amber-400">
-            <User size={22} />
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-amber-500/40 bg-amber-500/15 text-amber-400 font-mono font-bold text-sm">
+            {activeDriver.number ? `#${activeDriver.number}` : <User size={22} />}
           </div>
-          <div className="space-y-1">
-            <h2 className="text-lg font-bold text-white sm:text-xl">车手档案</h2>
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-white sm:text-xl truncate">
+                {activeDriver.name || '车手档案'}
+              </h2>
+              {activeDriver.kartClass && (
+                <span className="rounded bg-neutral-800 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                  {activeDriver.kartClass}
+                </span>
+              )}
+              {activeDriver.weightKg && (
+                <span className="text-xs font-mono text-neutral-400">
+                  {activeDriver.weightKg} kg
+                </span>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
               <span>
                 <strong className="font-mono text-white">{data.courses.length}</strong> 条赛道
@@ -131,16 +253,167 @@ export function History({
               <span>
                 <strong className="font-mono text-white">{totalLaps}</strong> 个有效圈
               </span>
+              {activeDriver.homeTrack && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-neutral-400">主场 {activeDriver.homeTrack}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
-        {onUpload && (
-          <button className="race-primary" onClick={onUpload}>
-            <Plus size={15} />
-            上传新场次
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {driverLib.drivers.length > 1 && (
+            <select
+              aria-label="切换车手档案"
+              value={activeDriver.id}
+              onChange={(e) => selectDriver(e.target.value)}
+            >
+              {driverLib.drivers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.number ? `#${d.number} ` : ''}
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            aria-pressed={driverPanelOpen}
+            onClick={() => {
+              if (!driverPanelOpen) {
+                setDriverDraft({
+                  id: activeDriver.id,
+                  name: activeDriver.name,
+                  number: activeDriver.number,
+                  kartClass: activeDriver.kartClass,
+                  weightKg: activeDriver.weightKg,
+                  homeTrack: activeDriver.homeTrack,
+                  note: activeDriver.note,
+                });
+              }
+              setDriverPanelOpen((v) => !v);
+            }}
+          >
+            <Users size={14} />
+            车手档案库 ({driverLib.drivers.length})
           </button>
-        )}
+          {onUpload && (
+            <button className="race-primary" onClick={onUpload}>
+              <Plus size={15} />
+              上传新场次
+            </button>
+          )}
+        </div>
       </section>
+
+      {driverPanelOpen && (
+        <section className="race-panel space-y-3" aria-label="车手档案库管理">
+          <div className="race-head">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {driverLib.drivers.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  aria-pressed={d.id === driverDraft.id}
+                  onClick={() => selectDriver(d.id)}
+                >
+                  {d.number ? `#${d.number} ` : ''}
+                  {d.name}
+                </button>
+              ))}
+              <button type="button" onClick={startNewDriver}>
+                <Plus size={13} />
+                新建车手
+              </button>
+            </div>
+            <button type="button" onClick={() => setDriverPanelOpen(false)}>
+              收起
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <label>
+              车手姓名 / 昵称
+              <input
+                type="text"
+                maxLength={32}
+                placeholder="例如 Sixiao"
+                value={driverDraft.name}
+                onChange={(e) => setDriverDraft({ ...driverDraft, name: e.target.value })}
+              />
+            </label>
+            <label>
+              车号
+              <input
+                type="text"
+                maxLength={8}
+                placeholder="例如 27"
+                value={driverDraft.number}
+                onChange={(e) => setDriverDraft({ ...driverDraft, number: e.target.value })}
+              />
+            </label>
+            <label>
+              常用车型 / 组别
+              <input
+                type="text"
+                maxLength={32}
+                placeholder="270cc 四冲程 / X30"
+                value={driverDraft.kartClass}
+                onChange={(e) => setDriverDraft({ ...driverDraft, kartClass: e.target.value })}
+              />
+            </label>
+            <label>
+              体重 (kg)
+              <input
+                type="text"
+                maxLength={8}
+                placeholder="例如 68"
+                value={driverDraft.weightKg}
+                onChange={(e) => setDriverDraft({ ...driverDraft, weightKg: e.target.value })}
+              />
+            </label>
+            <label>
+              常跑主场
+              <input
+                type="text"
+                maxLength={32}
+                placeholder="例如 汉江湾"
+                value={driverDraft.homeTrack}
+                onChange={(e) => setDriverDraft({ ...driverDraft, homeTrack: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <label className="min-w-[240px] flex-1">
+              驾驶风格 / 装备备注
+              <input
+                type="text"
+                maxLength={120}
+                placeholder="例如 习惯晚刹、偏好前轮偏抓调校"
+                value={driverDraft.note}
+                onChange={(e) => setDriverDraft({ ...driverDraft, note: e.target.value })}
+              />
+            </label>
+            <div className="flex items-center gap-2">
+              {driverLib.drivers.length > 1 &&
+                driverLib.drivers.some((d) => d.id === driverDraft.id) && (
+                  <button
+                    type="button"
+                    className="text-rose-400"
+                    onClick={removeActiveDriver}
+                  >
+                    <Trash2 size={13} />
+                    删除此车手
+                  </button>
+                )}
+              <button type="button" className="race-primary" onClick={commitDriver}>
+                <Check size={14} />
+                保存档案
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
 
       {unavailable && (
         <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
@@ -183,6 +456,7 @@ export function History({
                     onClick={() => {
                       setCourse(c.id);
                       setRenaming(false);
+                      setConfirmDeleteCourse(false);
                     }}
                   >
                     {displayTrackName(c, idx)}
@@ -213,10 +487,43 @@ export function History({
                   </button>
                 </div>
               ) : (
-                <button onClick={startRename} title="自定义当前赛道名称">
-                  <Pencil size={13} />
-                  重命名赛道
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      setConfirmDeleteCourse(false);
+                      startRename();
+                    }}
+                    title="自定义当前赛道名称"
+                  >
+                    <Pencil size={13} />
+                    重命名赛道
+                  </button>
+                  {confirmDeleteCourse ? (
+                    <div className="duel-row">
+                      <button
+                        type="button"
+                        className="text-rose-400 border-rose-500/50"
+                        onClick={commitDeleteCourse}
+                      >
+                        <Trash2 size={13} />
+                        确认删除「{nameOf(course.id)}」(含 {currentCourseSessionCount} 场)
+                      </button>
+                      <button type="button" onClick={() => setConfirmDeleteCourse(false)}>
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="text-rose-400"
+                      onClick={() => setConfirmDeleteCourse(true)}
+                      title="删除当前赛道及其关联历史场次"
+                    >
+                      <Trash2 size={13} />
+                      删除赛道
+                    </button>
+                  )}
+                </>
               )}
             </div>
 

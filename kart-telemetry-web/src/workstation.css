@@ -1928,9 +1928,10 @@ footer {
   padding: 5px 12px;
   flex-shrink: 0;
 }
-.clip-import {
-  display: inline-flex;
-  flex-direction: row;
+.clip-import,
+.race label.clip-import {
+  display: inline-flex !important;
+  flex-direction: row !important;
   align-items: center;
   justify-content: center;
   gap: 6px;
