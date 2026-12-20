@@ -2710,6 +2710,74 @@ footer {
   color: #ffffff;
   background: #232328;
 }
+.coach-ai-summary {
+  background: #121215;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.coach-ai-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.3;
+}
+.coach-ai-headline strong {
+  font-weight: 700;
+}
+.coach-live-dyn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 2px;
+}
+.coach-live-dyn-row {
+  background: #111114;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.coach-live-dyn-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.coach-live-dyn-row p {
+  font-size: 11px;
+  color: #a1a1aa;
+  line-height: 1.38;
+  margin: 0;
+}
+.sim-zoom-reset {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 2px;
+  background: rgba(18, 18, 22, 0.94);
+  border: 1px solid #2c2c34;
+  font-size: 11px;
+  color: #a1a1aa;
+}
+.sim-zoom-reset button {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 2px;
+  background: #1c1c22;
+  font-size: 11px;
+  font-weight: 600;
+}
+.sim-zoom-reset button:hover {
+  background: #2a2a32;
+  color: #ffffff;
+}
 .coach-advice-gains {
   display: grid;
   grid-template-columns: 1fr 1fr;
