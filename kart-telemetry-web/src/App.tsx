@@ -2,8 +2,9 @@ import { PersonalCoach, type CoachSubView } from './components/PersonalCoach';
 import { initialOptions, type Focus } from './telemetry/personalCoach';
 import { History } from './history/History';
 import { reopen, useArchive, type Loaded } from './history/useArchive';
+import { remove as removeArchivedEntry } from './history/storage';
 import { chronological } from './history/model';
-import { useMemo, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import {
   ArrowLeft,
   Film,
@@ -31,6 +32,12 @@ const tabs = [
   { id: 'coach', short: '教练', label: 'AI 赛车教练' },
   { id: 'video', short: '视频', label: '视频复盘' },
 ] as const;
+const SAMPLE_FILE_NAMES = new Set([
+  'dragy-pro-4stroke-outdoor-10hz-sample.vbo',
+  'sample-dragy-pro-10hz-karting.vbo',
+]);
+const isSampleFileName = (name: string) => SAMPLE_FILE_NAMES.has(name);
+
 export default function App() {
   const sampleVbo = useMemo(() => generateSampleDragyVbo(), []);
 
@@ -94,8 +101,10 @@ export default function App() {
   const [activeS, setActiveS] = useState<number | null>(null);
   const [focusedCornerId, setFocusedCornerId] = useState<string | null>(null);
   const [isSettingGate, setIsSettingGate] = useState<boolean>(false);
+  const [hydrated, setHydrated] = useState<boolean>(false);
 
   const { analytics, parseError } = useMemo(() => {
+    if (!hydrated) return { analytics: null, parseError: null };
     try {
       const analytics = runFullAnalysis({
         track,
@@ -115,6 +124,7 @@ export default function App() {
       };
     }
   }, [
+    hydrated,
     track,
     fileName,
     fileText,
@@ -142,6 +152,7 @@ export default function App() {
     fileText,
   });
   const request = useRef(0);
+  const autoRestoredRef = useRef(false);
   const toggleHistory = (show: boolean) => {
     window.history.replaceState(
       null,
@@ -154,6 +165,7 @@ export default function App() {
   const loadSession = (
     file: Loaded,
     videos?: { ref?: File; target?: File },
+    keepCurrentTab = false,
   ) => {
     request.current++;
     library.activate(file);
@@ -176,7 +188,7 @@ export default function App() {
     }
     setRegion(undefined);
     setExternalRefFile(file.ref ?? null);
-    toggleHistory(false);
+    if (!keepCurrentTab) toggleHistory(false);
     setIsSettingGate(false);
     setTrack(file.track);
     setParseOptions(file.parseOptions);
@@ -188,13 +200,56 @@ export default function App() {
     setFocusedCornerId(null);
     setActiveS(null);
   };
+  // Once any real VBO has been imported, auto-restore the latest real session on startup
+  // and purge any archived sample VBO so the sample track never reappears.
+  useEffect(() => {
+    if (!library.ready || autoRestoredRef.current) return;
+    autoRestoredRef.current = true;
+    const allSorted = library.data.entries.slice().sort(chronological).reverse();
+    const realEntries = allSorted.filter((e) => !isSampleFileName(e.fileName));
+    if (realEntries.length === 0) {
+      setHydrated(true);
+      return;
+    }
+    const staleSamples = allSorted.filter((e) => isSampleFileName(e.fileName));
+    void (async () => {
+      try {
+        const loaded = await reopen(library.data, realEntries[0]);
+        loadSession(loaded, undefined, true);
+        if (staleSamples.length > 0) {
+          for (const s of staleSamples) {
+            await removeArchivedEntry(s.id).catch(() => {});
+          }
+          await library.refresh().catch(() => {});
+        }
+      } catch {
+        // Fallback cleanly if storage read fails
+      } finally {
+        setHydrated(true);
+      }
+    })();
+  }, [library.ready, library.data]);
   const handleFileUpload = async (file: File, videos?: { ref?: File; target?: File }, note?: string) => {
     if (file.type?.startsWith('video/') || /\.(mov|m4v|mp4|webm|avi|mkv|json)$/i.test(file.name))
       return;
     const id = ++request.current;
     const loaded = await library.prepare(file, await file.text());
     if (note) loaded.note = note;
-    if (id === request.current) loadSession(loaded, videos);
+    if (id === request.current) {
+      loadSession(loaded, videos);
+      // If user uploaded a real VBO, purge any previously archived sample entries/tracks
+      if (!isSampleFileName(file.name)) {
+        const staleSamples = library.data.entries.filter((e) => isSampleFileName(e.fileName));
+        if (staleSamples.length > 0) {
+          void (async () => {
+            for (const s of staleSamples) {
+              await removeArchivedEntry(s.id).catch(() => {});
+            }
+            await library.refresh().catch(() => {});
+          })();
+        }
+      }
+    }
   };
   const handleUnifiedUpload = async ({
     logFile,
@@ -227,8 +282,13 @@ export default function App() {
             ? '示例场次'
             : fileName;
   const showSubFileName = primaryTitle !== fileName;
-  const savedEntries = useMemo(
-    () => library.data.entries.slice().sort(chronological).reverse(),
+  const savedEntries = useMemo(() => {
+    const sorted = library.data.entries.slice().sort(chronological).reverse();
+    const real = sorted.filter((e) => !isSampleFileName(e.fileName));
+    return real.length > 0 ? real : sorted;
+  }, [library.data.entries]);
+  const hasRealSessions = useMemo(
+    () => library.data.entries.some((e) => !isSampleFileName(e.fileName)),
     [library.data.entries],
   );
   const switchSavedEntry = async (entryId: string) => {
@@ -404,6 +464,12 @@ export default function App() {
         onSubmit={handleUnifiedUpload}
       />
       <main className="workspace">
+        {!hydrated ? (
+          <div className="flex min-h-[60vh] items-center justify-center text-xs text-neutral-500">
+            正在载入你的训练记录…
+          </div>
+        ) : (
+          <>
         {activeTab !== 'history' && !hideTopSession && sessionBar}
         {activeTab === 'history' ? (
           <History
@@ -419,7 +485,7 @@ export default function App() {
               setParseOptions(next);
             }}
             detectedCoordFormat={analytics?.detectedCoordFormat}
-            onDownloadSampleVbo={handleDownloadSampleVbo}
+            onDownloadSampleVbo={hasRealSessions ? undefined : handleDownloadSampleVbo}
             track={analytics?.track}
             applyTrack={applyTrack}
           />
@@ -546,6 +612,8 @@ export default function App() {
                 }}
               />
             )}
+          </>
+        )}
           </>
         )}
       </main>

@@ -60,13 +60,16 @@ export function useArchive(
   source: { fileName: string; fileText: string },
 ) {
   const [data, setData] = useState<Catalog>({ entries: [], courses: [] });
+  const [ready, setReady] = useState(false);
   const [active, setActive] = useState<Active>();
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const refresh = async () => setData(await catalog());
   useEffect(() => {
-    refresh().catch(() => setMessage(unavailable));
+    refresh()
+      .catch(() => setMessage(unavailable))
+      .finally(() => setReady(true));
   }, []);
 
   async function prepare(file: File, fileText: string): Promise<Loaded> {
@@ -164,6 +167,7 @@ export function useArchive(
   }, [active, options, track, gate]);
   return {
     data,
+    ready,
     unavailable: message === unavailable ? unavailable : undefined,
     refresh,
     prepare,
