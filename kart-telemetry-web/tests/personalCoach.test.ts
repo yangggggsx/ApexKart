@@ -25,7 +25,11 @@ import {
 import { detectWallsFromImageBuffer } from '../src/telemetry/satelliteWallDetector';
 import { solveFullLapOptimalLine } from '../src/telemetry/fullLapLineSolver';
 import { buildSessionStabilityReport } from '../src/telemetry/stabilityDiagnostics';
-import { aiRefineTurnOnCenterline } from '../src/telemetry/trackModel';
+import {
+  aiRefineTurnOnCenterline,
+  parseTrackBundle,
+  serializeTrackBundle,
+} from '../src/telemetry/trackModel';
 import { run, sample } from './helpers';
 
 const s = run(),
@@ -445,5 +449,17 @@ describe('leave-one-out learning and retest isolation', () => {
     expect(refined.exitS - refined.entryS).toBeGreaterThanOrEqual(3);
     expect(Math.abs(refined.apexS - t0.apexS)).toBeLessThan(20);
     expect(['left', 'right', 'chicane']).toContain(refined.direction);
+  });
+  it('round-trips a track template JSON bundle with start/finish gate, turns, and satellite alignment', () => {
+    const json = serializeTrackBundle(s.track, {
+      provider: 'esri',
+      offset: { dxM: 1.8, dyM: -2.4 },
+    });
+    const parsed = parseTrackBundle(json);
+    expect(parsed.track.name).toBe(s.track.name);
+    expect(parsed.track.turns.length).toBe(s.track.turns.length);
+    expect(parsed.track.gate.center).toEqual(s.track.gate.center);
+    expect(parsed.satellite?.provider).toBe('esri');
+    expect(parsed.satellite?.offset).toEqual({ dxM: 1.8, dyM: -2.4 });
   });
 });

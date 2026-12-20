@@ -345,6 +345,16 @@ export function aiRefineTurnOnCenterline(
   };
 }
 
+export type TrackExportBundle = {
+  format: 'apexkart.track.v1';
+  exportedAt: string;
+  track: TrackModel;
+  satellite?: {
+    provider?: 'esri' | 'gaode' | 'none';
+    offset?: { dxM: number; dyM: number };
+  };
+};
+
 export function readTracks(): TrackModel[] {
   const tracks: TrackModel[] = JSON.parse(localStorage.getItem(trackKey) ?? '[]');
   if (!Array.isArray(tracks)) throw new Error('模板存储格式错误。');
@@ -357,4 +367,60 @@ export function saveTrack(model: TrackModel) {
   const tracks = readTracks();
   if (tracks.some((t) => t.name === model.name)) throw new Error('已有同名模板，请换个名字另存。');
   localStorage.setItem(trackKey, JSON.stringify([...tracks, model]));
+}
+
+export function upsertTrack(model: TrackModel) {
+  validateTrack(model);
+  const tracks = readTracks().filter((t) => t.name !== model.name);
+  localStorage.setItem(trackKey, JSON.stringify([...tracks, model]));
+}
+
+export function serializeTrackBundle(
+  model: TrackModel,
+  satellite?: TrackExportBundle['satellite'],
+): string {
+  validateTrack(model);
+  const bundle: TrackExportBundle = {
+    format: 'apexkart.track.v1',
+    exportedAt: new Date().toISOString(),
+    track: model,
+    ...(satellite ? { satellite } : {}),
+  };
+  return JSON.stringify(bundle, null, 2);
+}
+
+export function parseTrackBundle(jsonText: string): {
+  track: TrackModel;
+  satellite?: TrackExportBundle['satellite'];
+} {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    throw new Error('JSON 文件格式错误，无法解析。');
+  }
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('无效的赛道模板文件。');
+  }
+  const obj = raw as Record<string, unknown>;
+  const track = (obj.format === 'apexkart.track.v1' && obj.track ? obj.track : obj) as TrackModel;
+  validateTrack(track);
+
+  let satellite: TrackExportBundle['satellite'];
+  if (obj.satellite && typeof obj.satellite === 'object') {
+    const sat = obj.satellite as Record<string, unknown>;
+    const provider =
+      sat.provider === 'esri' || sat.provider === 'gaode' || sat.provider === 'none'
+        ? sat.provider
+        : undefined;
+    const off = sat.offset as Record<string, unknown> | undefined;
+    const offset =
+      off && Number.isFinite(off.dxM) && Number.isFinite(off.dyM)
+        ? { dxM: Number(off.dxM), dyM: Number(off.dyM) }
+        : undefined;
+    if (provider || offset) {
+      satellite = { ...(provider ? { provider } : {}), ...(offset ? { offset } : {}) };
+    }
+  }
+  return { track, satellite };
 }

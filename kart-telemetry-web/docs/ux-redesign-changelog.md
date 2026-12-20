@@ -62,7 +62,8 @@
 | `v49-video-state-aware-import` | `340bf6c` | **第四十一轮视频导入入口按状态智能迁移**：未链接本地录像时在顶部栏右侧展示醒目琥珀金「导入本地录像」主按钮（选完即刻进入单屏校准）；已有录像后顶部自动退为静默状态，并将「更换录像」与「单点校准 / 清除录像 / 导出 MP4」统一归拢到右下角低调暗色工具栏 |
 | `v50-fix-import-btn-layout` | `1eb945a` | 修复顶部栏「导入本地录像」按钮 `.clip-import` 图标与文字垂直叠行样式 |
 | `v51-clean-sync-stepper` | `fe36e55` | **第四十二轮双圈视频微调条精简重构**：将底部拥挤的 13 个并排方框按钮精简为 1 组「`仅右侧 | 整体`」分段切换 + 一体化无边框步进条（`−0.1s · −1帧 · 实时偏差 · +1帧 · +0.1s`）+ 轻量「归零」链接，默认选中高频使用的「仅右侧」，视觉清爽克制 |
-| `v52-cloudflare-workers-config` | *(最新)* | 新增 Cloudflare Workers Static Assets 配置文件 `kart-telemetry-web/wrangler.jsonc`（指向 `./dist` + `single-page-application` 路由与可观测性），支持 Cloudflare Git 自动构建并一键执行 `npx wrangler deploy` |
+| `v52-cloudflare-workers-config` | `846fe8c` | 新增 Cloudflare Workers Static Assets 配置文件 `kart-telemetry-web/wrangler.jsonc`（指向 `./dist` + `single-page-application` 路由与可观测性），支持 Cloudflare Git 自动构建并一键执行 `npx wrangler deploy` |
+| `v53-track-template-json-import-export` | *(最新)* | **第四十三轮赛道模板 JSON 导出/导入（跨设备与同学共享标准起终点与弯道）**：在 `trackModel.ts` 新增 `serializeTrackBundle` / `parseTrackBundle` / `upsertTrack`，并在「个人中心 → 起终点 / 分段校准」新增 **「导出 JSON」** 与 **「导入 JSON」** 按钮，一键打包/还原起终点线、弯道分段与卫星底图偏移，同学导入后上传同赛道 VBO 自动对齐同一圈号与弯道 |
 
 ### 常用回滚命令（在项目根目录 `AI-Racing-Analyse` 下执行）
 

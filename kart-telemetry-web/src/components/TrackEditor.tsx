@@ -1,14 +1,32 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { MapPin, MousePointerClick, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
+import {
+  Download,
+  MapPin,
+  MousePointerClick,
+  Plus,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   aiRefineTurnOnCenterline,
+  parseTrackBundle,
   readTracks,
   saveTrack,
+  serializeTrackBundle,
   trackKey,
+  upsertTrack,
   validateTrack,
   type TrackModel,
   type Turn,
 } from '../telemetry/trackModel';
+import {
+  loadSatelliteOffset,
+  loadSatelliteProvider,
+  saveSatelliteOffset,
+  saveSatelliteProvider,
+} from '../telemetry/satelliteTiles';
 
 type HandleKind = 'entryS' | 'apexS' | 'exitS';
 
@@ -473,6 +491,58 @@ export function TrackEditor({
     );
   };
 
+  const exportJson = (model: TrackModel) => {
+    try {
+      validateTrack(model);
+      const offset = loadSatelliteOffset(model.originLat, model.originLon);
+      const provider = loadSatelliteProvider(model.originLat, model.originLon);
+      const text = serializeTrackBundle(model, { provider, offset });
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const safeName = model.name.replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40) || 'track';
+      a.href = url;
+      a.download = `ApexKart-${safeName}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      setMessage(
+        `已导出「${model.name}」赛道 JSON（含起终点线、${model.turns.length} 个弯道与卫星底图偏移）。`,
+      );
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : '导出失败，请先检查当前弯道配置。');
+    }
+  };
+
+  const importJsonFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const { track: imported, satellite } = parseTrackBundle(text);
+      upsertTrack(imported);
+      if (satellite?.offset) {
+        saveSatelliteOffset(imported.originLat, imported.originLon, satellite.offset);
+      }
+      if (satellite?.provider) {
+        saveSatelliteProvider(imported.originLat, imported.originLon, satellite.provider);
+      }
+      setList(library());
+      const sameVenue =
+        Math.hypot(imported.originLat - track.originLat, imported.originLon - track.originLon) <
+        0.02;
+      if (sameVenue) {
+        apply(imported);
+        setMessage(
+          `已导入并应用「${imported.name}」（起终点线、${imported.turns.length} 弯${satellite?.offset ? '与卫星偏移' : ''}已同步）。`,
+        );
+      } else {
+        setMessage(
+          `已导入「${imported.name}」到本机模板库（${imported.turns.length} 弯），上传该赛道 VBO 时将自动匹配起终点与弯道。`,
+        );
+      }
+    } catch (e) {
+      setMessage('导入失败：' + (e instanceof Error ? e.message : '无法解析赛道 JSON 文件。'));
+    }
+  };
+
   const submit = (save: boolean) => {
     try {
       if (save && !name.trim()) throw new Error('请填写模板名称。');
@@ -501,7 +571,7 @@ export function TrackEditor({
           <MapPin size={16} />
           赛道模板 · 人机协同弯道标定
         </h3>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             className={addingMode ? 'race-primary' : ''}
@@ -518,6 +588,40 @@ export function TrackEditor({
             <Plus size={14} />
             {addingMode ? '取消拖选添加' : '拖选添加弯道 (AI辅助)'}
           </button>
+          <button
+            type="button"
+            onClick={() => exportJson(next)}
+            title="导出当前赛道起终点线、弯道分段与卫星偏移为 JSON，分享给同学或同步到其他设备"
+          >
+            <Download size={14} />
+            导出 JSON
+          </button>
+          <label
+            className="clip-import"
+            style={{
+              height: '32px',
+              padding: '0 10px',
+              background: '#16161a',
+              border: '1px solid #2c2c34',
+              borderRadius: '2px',
+              fontSize: '12.5px',
+              color: '#e4e4e7',
+            }}
+            title="导入他人分享的赛道 JSON 模板，自动同步起终点线、弯道与卫星偏移"
+          >
+            <Upload size={14} />
+            导入 JSON
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void importJsonFile(file);
+              }}
+            />
+          </label>
           <button type="button" onClick={() => apply()}>
             恢复自动识别
           </button>
@@ -674,6 +778,9 @@ export function TrackEditor({
               <div className="flex gap-2">
                 <button type="button" onClick={() => apply(t)}>
                   加载模板
+                </button>
+                <button type="button" onClick={() => exportJson(t)}>
+                  导出 JSON
                 </button>
                 <button
                   type="button"
