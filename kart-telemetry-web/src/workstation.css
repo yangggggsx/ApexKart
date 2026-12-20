@@ -1928,6 +1928,16 @@ footer {
   padding: 5px 12px;
   flex-shrink: 0;
 }
+.clip-import {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  line-height: 1;
+  cursor: pointer;
+}
 .clip-import.is-prominent {
   height: 28px !important;
   padding: 0 12px !important;
@@ -1937,7 +1947,6 @@ footer {
   font-weight: 700 !important;
   font-size: 12px !important;
   border-radius: 2px !important;
-  cursor: pointer;
 }
 .clip-import.is-prominent:hover {
   filter: brightness(1.08);
