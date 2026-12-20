@@ -161,10 +161,81 @@ export function useArchive(
       if (token === generation.current) setBusy(false);
     }
   }
-  // Selecting a different lap or an external PB must never rewrite an archive.
+  async function persistTrackForVenue(nextTrack: TrackModel): Promise<number> {
+    if (typeof indexedDB === 'undefined') return 0;
+    const token = ++generation.current;
+    setBusy(true);
+    try {
+      const fresh = await catalog();
+      const targetCourse = await courseFor(nextTrack);
+      const matchingCourseIds = new Set(
+        fresh.courses
+          .filter(
+            (c) =>
+              Math.hypot(
+                c.model.originLat - nextTrack.originLat,
+                c.model.originLon - nextTrack.originLon,
+              ) < 0.02,
+          )
+          .map((c) => c.id),
+      );
+      if (active?.id) {
+        const curEntry = fresh.entries.find((e) => e.id === active.id);
+        if (curEntry) matchingCourseIds.add(curEntry.trackId);
+      }
+      const affected = fresh.entries.filter((e) => matchingCourseIds.has(e.trackId));
+      let updatedCount = 0;
+      for (const row of affected) {
+        try {
+          const text = await logText(row.id);
+          const reanalyzed = runFullAnalysis({
+            fileName: row.fileName,
+            fileText: text,
+            parseOptions: row.parseOptions,
+            track: nextTrack,
+          });
+          const nextEntry = summarize(
+            {
+              id: row.id,
+              day: row.day,
+              fileName: row.fileName,
+              parseOptions: row.parseOptions,
+              trackId: targetCourse.id,
+              note: row.note,
+              created: row.created,
+            },
+            reanalyzed,
+          );
+          await save({ entry: nextEntry, course: targetCourse, fileText: text });
+          updatedCount++;
+        } catch {
+          // Skip an entry whose layout doesn't fit this track template
+        }
+      }
+      if (token !== generation.current) return updatedCount;
+      await refresh();
+      if (token !== generation.current) return updatedCount;
+      setActive((prev) =>
+        prev ? { ...prev, track: nextTrack, gate: null, saved: true } : prev,
+      );
+      if (updatedCount > 0) {
+        setMessage(`已永久同步赛道起终点与分段至本地历史（${updatedCount} 场）`);
+      }
+      return updatedCount;
+    } catch {
+      return 0;
+    } finally {
+      if (token === generation.current) setBusy(false);
+    }
+  }
+  // Auto-save newly imported sessions, AND auto-save when user redraws a custom Start/Finish gate
   useEffect(() => {
-    if (active && !active.saved && session) void archive();
-  }, [active, options, track, gate]);
+    if (!active || !session) return;
+    const gateUpdated = gate !== null && active.gate !== gate;
+    if (!active.saved || gateUpdated) {
+      void archive();
+    }
+  }, [active, options, track, gate, session]);
   return {
     data,
     ready,
@@ -173,6 +244,7 @@ export function useArchive(
     prepare,
     activate,
     archive,
+    persistTrackForVenue,
     busy,
     current,
     past: earlier(data.entries, !changed ? current : undefined),

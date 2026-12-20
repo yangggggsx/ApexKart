@@ -146,6 +146,9 @@ export default function App() {
       setReferenceLapNumber(null);
       setTargetLapNumber(null);
     }
+    if (next) {
+      void library.persistTrackForVenue(next);
+    }
   };
   const library = useArchive(analytics, parseOptions, track, customGatePoints, {
     fileName,
